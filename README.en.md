@@ -266,7 +266,7 @@ Each signal adds points, capped at 100. **LOW** is up to 24, **MEDIUM** is 25 to
 | Reads all of `process.env` or secret-like variables **and** uses the network, in the same file | 25 |
 | The install script runs a file that downloads, decodes or runs commands | 30 |
 | The install script runs an unreadable file (binary, encrypted, too large or nested too deeply) | 25 |
-| JS file too large to analyze (new, or changed since the previous version) | 20 |
+| JS file too large for full analysis (over 5 MB; up to 50 MB, checked as text), new or changed | 20 |
 | `child_process` | 20 |
 | Install script that downloads or runs commands or packages (`curl`, `wget`, `sh`, `npx`…) | 20 |
 | Decodes base64 **and** executes, in the same file | 20 |
@@ -349,7 +349,7 @@ npm-guard is a **heuristic**: a high score calls for manual review; a low score 
 - **`baseline` accepts what is already in the lockfile.** A package that is already compromised today, with no strong signal, would be accepted. That is why it leaves out packages with strong signals.
 - **It does not tell intent apart.** It sees behavior. A compromised version of a legitimate library shows the same signals as the original; the **diff** is what helps.
 - **The diff is per package, not per file.** In a new version, a behavior the package already had in some file (network, `child_process`…) does not score again when it shows up in a new file. That avoids alarms on every build-tool update, but a library that already runs processes can gain another one without an alert; signals combined in the same file (`env-exfil`, `decode-exec`) and the publishing signals still apply.
-- **JavaScript only**: `.js`, `.cjs` and `.mjs` files, the files install scripts run, and the ones Node can load as JavaScript (`main`, `bin`, `exports` and `require` with a fixed string, any extension). A `require` whose name is built at runtime is not followed. Binaries and WASM are not inspected, and per-platform binary packages (`@esbuild/*`) only get their metadata analyzed.
+- **JavaScript only**: `.js`, `.cjs` and `.mjs` files, the files install scripts run, and the ones Node can load as JavaScript (`main`, `bin`, `exports` and `require` with a fixed string, any extension). A `require` whose name is built at runtime is not followed. Files over 5 MB (bundles like `plotly.js`'s) are checked as text only, up to 50 MB; above that, they are not read. Binaries and WASM are not inspected, and per-platform binary packages (`@esbuild/*`) only get their metadata analyzed.
 - **`yarn.lock` does not tell devDependencies apart**: the format does not record it, so `--prod` is ignored (with a warning). Yarn 2+ also does not store the sha512 hash, so the lockfile integrity check does not apply there.
 - **Typosquatting by edit distance only**: it compares against the 5,000 most downloaded packages and ignores popular names shorter than 5 letters to avoid false positives. More creative imitations (`plain-crypto-js` vs `crypto-js`) are not caught by this rule.
 - **The worm rule sees the usual way of publishing.** `worm-publish` catches `npm publish` (and equivalents) together with a search for the maintainer's packages or a rewritten install script. Malware that publishes by calling the registry API directly (a `PUT` on the package), without the CLI, is not caught by it; the other signals (token, network, new install script) still apply.

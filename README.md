@@ -267,7 +267,7 @@ Cada sinal soma pontos, até o limite de 100. **BAIXO** vai até 24, **MÉDIO** 
 | Lê `process.env` inteiro ou variáveis de segredo **e** usa rede, no mesmo arquivo | 25 |
 | O script de instalação executa um arquivo que baixa, decodifica ou executa comandos | 30 |
 | O script de instalação executa um arquivo ilegível (binário, cifrado, grande ou aninhado demais) | 25 |
-| Arquivo JS grande demais para analisar (novo ou alterado desde a versão anterior) | 20 |
+| Arquivo JS grande demais para a análise completa (acima de 5 MB; até 50 MB, verificado como texto), novo ou alterado | 20 |
 | `child_process` | 20 |
 | Script de instalação que baixa ou executa comandos ou pacotes (`curl`, `wget`, `sh`, `npx`…) | 20 |
 | Decodifica base64 **e** executa, no mesmo arquivo | 20 |
@@ -350,7 +350,7 @@ O npm-guard é uma **heurística**: pontuação alta pede revisão manual; pontu
 - **O `baseline` aceita o que já está no lockfile.** Um pacote já comprometido hoje, sem sinal forte, seria aceito. Por isso ele deixa de fora os pacotes com sinal forte.
 - **Não distingue intenção.** Ele vê comportamentos. Uma versão comprometida de uma biblioteca legítima tem os mesmos sinais que a original; é o **diff** que ajuda.
 - **O diff é por pacote, não por arquivo.** Numa versão nova, um comportamento que o pacote já tinha em algum arquivo (rede, `child_process`…) não pontua de novo quando aparece num arquivo novo. Isso evita alarme a cada atualização de ferramentas de build, mas uma biblioteca que já executa processos pode ganhar mais um sem alerta; os sinais combinados no mesmo arquivo (`env-exfil`, `decode-exec`) e os de publicação continuam valendo.
-- **Só analisa JavaScript**: os `.js`, `.cjs` e `.mjs`, os arquivos que os scripts de instalação executam e os que o Node pode carregar como JavaScript (`main`, `bin`, `exports` e `require` com texto fixo, de qualquer extensão). Um `require` com nome montado em tempo de execução não é seguido. Binários e WASM não são inspecionados, e pacotes de binário por plataforma (`@esbuild/*`) só têm os metadados analisados.
+- **Só analisa JavaScript**: os `.js`, `.cjs` e `.mjs`, os arquivos que os scripts de instalação executam e os que o Node pode carregar como JavaScript (`main`, `bin`, `exports` e `require` com texto fixo, de qualquer extensão). Um `require` com nome montado em tempo de execução não é seguido. Arquivos acima de 5 MB (bundles como o do `plotly.js`) são verificados só como texto, até 50 MB; acima disso, não são lidos. Binários e WASM não são inspecionados, e pacotes de binário por plataforma (`@esbuild/*`) só têm os metadados analisados.
 - **No `yarn.lock` não dá para separar devDependencies**: o formato não registra isso, então `--prod` é ignorado (com aviso). Também não guarda o hash sha512 no yarn 2+, então lá a verificação de integridade do lockfile não se aplica.
 - **Typosquatting só por distância de edição**: compara com os 5 mil pacotes mais baixados e ignora nomes populares com menos de 5 letras para não gerar falsos positivos. Imitações mais criativas (`plain-crypto-js` × `crypto-js`) não são pegas por essa regra.
 - **A regra de worm vê o jeito comum de publicar.** `worm-publish` pega `npm publish` (e equivalentes) junto com a busca de pacotes do mantenedor ou a troca do script de instalação. Um malware que publique chamando a API do registry direto (`PUT` no pacote), sem o CLI, não é pego por ela; os outros sinais (token, rede, script de instalação novo) continuam valendo.

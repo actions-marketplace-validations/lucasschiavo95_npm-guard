@@ -201,7 +201,8 @@ function textFindings(file: SourceFile): Finding[] {
   const add = (rule: string, index: number, detail: string) =>
     out.push({ rule, file: file.path, line: lineAt(s, index), detail });
   const asText = t("texto (arquivo não parseável)", "text (unparseable file)");
-  const obf = s.search(/_0x[0-9a-f]{4,}/i);
+  // Identificador inteiro, como na análise por AST: "between_0x0_and_0x10FFFF" (texto do TypeScript) não conta.
+  const obf = s.search(/(?<![\w$])_0x[0-9a-f]{4,}(?![\w$])/i);
   if (obf !== -1) add("obfuscation", obf, t("identificadores _0x… (arquivo não parseável)", "_0x… identifiers (unparseable file)"));
   for (const [rule, re] of TEXT_RULES) {
     const at = s.search(re);
@@ -225,8 +226,13 @@ function textFindings(file: SourceFile): Finding[] {
   }
   const clip = s.search(/\bclipboard\s*\.\s*read(Text)?\s*\(|\brequire\s*\(\s*['"`]clipboardy['"`]|\bfrom\s*['"`]clipboardy['"`]/);
   if (clip !== -1 && !seen.has("clipboard")) add("clipboard", clip, asText);
-  const gap = s.search(HIDDEN_GAP);
-  if (gap !== -1) add("hidden-code", gap, asText);
+  // Espaços numa linha de comentário ou numa tabela de documentação (`| Setting     | Description |`) não contam.
+  for (const m of s.matchAll(/\S[ \t]{150,}(\S)/g)) {
+    const line = s.slice(s.lastIndexOf("\n", m.index) + 1, m.index + 1).trimStart();
+    if (m[1] === "|" || /^(\*|\/\/|\/\*)/.test(line)) continue;
+    add("hidden-code", m.index, asText);
+    break;
+  }
   const hook = s.search(/\.scripts\s*(\.\s*|\[\s*["'`])(pre|post)?install["'`]?\s*\]?\s*=[^=]/);
   if (hook !== -1) add("install-hook-inject", hook, asText);
   const chains = new Set<string>();
@@ -359,6 +365,8 @@ export function analyzeFile(file: SourceFile): Finding[] {
   const add = (rule: string, node: acorn.Node, detail?: string) =>
     findings.push({ rule, file: file.path, line: node.loc?.start.line, detail });
 
+  // Grande demais para a árvore (memória e tempo): só o texto. O sinal `skipped-file` diz que foi assim.
+  if (file.textOnly) return textFindings(file);
   const parsed = parse(file.content);
   if ("error" in parsed) {
     // Arquivo lido só porque o Node poderia carregá-lo (ex.: um .ts num `exports`): se nem é JavaScript, não roda.
