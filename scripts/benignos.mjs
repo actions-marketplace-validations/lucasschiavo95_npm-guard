@@ -2,7 +2,8 @@
 //
 // A base (bench/benignos.json) tem versões FIXAS: os N pacotes mais baixados do npm (src/popular.ts) mais uma lista
 // de pacotes grandes, nativos ou de linha de comando, que são os que mais parecem suspeitos sem ser. Cada versão
-// fixada é analisada nos três cenários de um PR: dependência nova (sem versão anterior), atualização dentro da major
+// fixada é analisada nos três cenários de um PR: dependência nova (como o scan do lockfile faz: comparada com uma versão
+// estabelecida do próprio pacote, quando ele se qualifica), atualização dentro da major
 // (comparada com a estável anterior) e atualização de major (comparada com a última estável da major anterior).
 // A idade da versão e o OSV ficam de fora, porque mudam com o tempo e não com as regras.
 //
@@ -10,10 +11,12 @@
 //   node scripts/benignos.mjs            confere: sai com 1 se algum caso SUBIU de nível em relação à base
 //   node scripts/benignos.mjs --rebase   reanalisa as MESMAS versões e grava os níveis novos (depois de mudar regras)
 //   node scripts/benignos.mjs --update   refaz a base com as versões atuais (latest) e grava bench/benignos.json
-// Opções: --top N (padrão 500, só com --update), --json (resumo em JSON).
+// Opções: --top N (padrão 500, só com --update), --json (resumo em JSON), --salvar <arquivo> (grava o resultado da
+// conferência no formato da base, para trocá-la sem rodar tudo de novo).
+// Precisa do registry e da API de downloads do npm (registry.npmjs.org e api.npmjs.org).
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { scanPackage } from "../dist/scan.js";
-import { fetchPackument } from "../dist/registry.js";
+import { fetchPackument, fetchWeeklyDownloads, prefetchWeeklyDownloads } from "../dist/registry.js";
 import { mapLimit } from "../dist/pool.js";
 import { compareVersions } from "../dist/scan-lock.js";
 import { POPULAR } from "../dist/popular.js";
@@ -64,7 +67,9 @@ async function scanOne(pkg) {
 async function scanOnce({ name, version }) {
   try {
     const prev = previousVersions(await fetchPackument(name), version);
-    const out = { name, version, novo: brief(await scanPackage(`${name}@${version}`)) };
+    // Dependência nova como o scan do lockfile a analisa: comparada com uma versão estabelecida, se houver.
+    const novo = await scanPackage(`${name}@${version}`, { establishedDiff: true });
+    const out = { name, version, novo: { ...(novo.comparedWith ? { prev: novo.comparedWith } : {}), ...brief(novo) } };
     for (const c of ["menor", "major"]) {
       if (prev[c]) out[c] = { prev: prev[c], ...brief(await scanPackage(`${name}@${version}`, { diffAgainst: prev[c] })) };
     }
@@ -105,11 +110,19 @@ const write = (rows, meta) => {
   writeFileSync(FILE, JSON.stringify({ ...meta, resumo: summarize(rows), pacotes: rows }, null, 1) + "\n");
 };
 
+// Sem a API de downloads do npm (rede bloqueada), nenhum pacote conta como estabelecido e os resultados não são
+// comparáveis com a base: melhor parar do que acusar regressões que não existem.
+if ((await fetchWeeklyDownloads("react")) === null) {
+  console.error("A API de downloads do npm (api.npmjs.org) não respondeu: sem ela os resultados não são comparáveis com a base.");
+  process.exit(2);
+}
+
 const t0 = Date.now();
 const secs = () => `${((Date.now() - t0) / 1000).toFixed(0)} s`;
 if (flag("--update")) {
   const top = Number(opt("--top", 500));
   const pinned = await pinLatest([...new Set([...POPULAR.slice(0, top), ...PESADOS])]);
+  await prefetchWeeklyDownloads(pinned.map((p) => p.name));
   const rows = await mapLimit(pinned, 8, scanOne);
   write(rows, { gerado: new Date().toISOString().slice(0, 10), fonte: `top ${top} de src/popular.ts + ${PESADOS.length} pacotes pesados` });
   console.log(JSON.stringify(summarize(rows), null, 2), `\n${secs()}`);
@@ -117,12 +130,15 @@ if (flag("--update")) {
 }
 
 const base = JSON.parse(readFileSync(FILE, "utf8"));
+await prefetchWeeklyDownloads(base.pacotes.map((p) => p.name));
 const rows = await mapLimit(base.pacotes.map(({ name, version }) => ({ name, version })), 8, scanOne);
 if (flag("--rebase")) {
   write(rows, { gerado: base.gerado, fonte: base.fonte });
   console.log(JSON.stringify(summarize(rows), null, 2), `\n${secs()}`);
   process.exit(0);
 }
+
+if (opt("--salvar")) writeFileSync(opt("--salvar"), JSON.stringify({ gerado: base.gerado, fonte: base.fonte, resumo: summarize(rows), pacotes: rows }, null, 1) + "\n");
 
 const before = new Map(base.pacotes.map((r) => [`${r.name}@${r.version}`, r]));
 const piores = [], melhores = [], novosErros = [];
