@@ -87,7 +87,7 @@ HIGH   100  widget@1.0.1  [updated from 1.0.0]
 - 🌎 **Output in English or Portuguese**, following your system language (or `--lang`).
 - 🚨 **SARIF**: alerts can go to GitHub's Security tab, pointing at the line in the lockfile.
 - 🤖 **GitHub Action** that comments on the PR and can fail the job.
-- 🧪 **Tested against real attacks**: the suite reproduces 7 known incidents (event-stream, ua-parser-js, coa/rc, nx s1ngularity, Shai-Hulud, chalk/debug, axios) and all of them come out HIGH. Runs on Linux, Windows and macOS, Node 18 to 22.
+- 🧪 **Tested against real attacks**: the suite reproduces 7 known incidents (event-stream, ua-parser-js, coa/rc, nx s1ngularity, Shai-Hulud, chalk/debug, axios) and all of them come out HIGH. Runs on Linux, Windows and macOS, Node 18 to 24.
 
 ## Install
 
@@ -161,7 +161,7 @@ npm-guard allow tsx@4.23.15 esbuild@0.28.2
 
 Writes the exact versions to `.npm-guard.json`, next to the lockfile. **Commit this file**, so approvals apply on any machine and in CI. Run it in the lockfile's folder, or point to the lockfile with `--lockfile app/package-lock.json`.
 
-The format is `{ "allow": { "package": ["1.2.3"] } }`. An approval covers only that exact version: a new version of the same package is analyzed again.
+The format is `{ "allow": { "package": ["1.2.3"] } }`. An approval covers only that exact version: a new version of the same package is analyzed again, compared with the closest approved version, and alerts on what it added.
 
 ### A single package
 
@@ -195,7 +195,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: lucasschiavo95/npm-guard@v0.5.27
+      - uses: lucasschiavo95/npm-guard@v0.5.29
         with:
           fail-on: high # or "medium"; "none" only comments
 ```
@@ -243,7 +243,7 @@ On Renovate, `"minimumReleaseAge": "3 days"` in `renovate.json`. That way `min-a
         lockfile: [apps/web/pnpm-lock.yaml, apps/api/yarn.lock]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: lucasschiavo95/npm-guard@v0.5.27
+      - uses: lucasschiavo95/npm-guard@v0.5.29
         with:
           lockfile: ${{ matrix.lockfile }}
           fail-on: alto
@@ -266,7 +266,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: lucasschiavo95/npm-guard@v0.5.27
+      - uses: lucasschiavo95/npm-guard@v0.5.29
         with:
           sarif: npm-guard.sarif
       - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
