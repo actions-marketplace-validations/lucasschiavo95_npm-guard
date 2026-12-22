@@ -151,7 +151,7 @@ npm-guard baseline    # aceita o estado atual (menos pacotes com sinal forte)
 git add .npm-guard.json && git commit -m "npm-guard: baseline"
 ```
 
-Depois disso, `npm-guard scan` e a GitHub Action só alertam sobre o que for **novo ou mudar**. O `baseline` **não** aceita pacotes com sinal forte (nome parecido com popular, script de instalação que baixa e executa, hash divergente, comportamento novo): esses continuam pedindo revisão.
+Depois disso, `npm-guard scan` e a GitHub Action só alertam sobre o que for **novo ou mudar**. O `baseline` **não** aceita pacotes com sinal forte (nome parecido com popular, script de instalação que baixa e executa, direto ou por um arquivo que ele chama, instalação que lê credenciais e usa rede ou que não dá para ler, hash divergente, comportamento novo): esses continuam pedindo revisão.
 
 ### Aprovar o que você já revisou
 
@@ -195,7 +195,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: lucasschiavo95/npm-guard@v0.5.30
+      - uses: lucasschiavo95/npm-guard@v0.5.31
         with:
           fail-on: alto # ou "medio"; "none" só comenta
           lang: pt # relatório em português (padrão: inglês no GitHub)
@@ -244,7 +244,7 @@ No Renovate, `"minimumReleaseAge": "3 days"` no `renovate.json`. Assim o `min-ag
         lockfile: [apps/web/pnpm-lock.yaml, apps/api/yarn.lock]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: lucasschiavo95/npm-guard@v0.5.30
+      - uses: lucasschiavo95/npm-guard@v0.5.31
         with:
           lockfile: ${{ matrix.lockfile }}
           fail-on: alto
@@ -267,7 +267,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: lucasschiavo95/npm-guard@v0.5.30
+      - uses: lucasschiavo95/npm-guard@v0.5.31
         with:
           sarif: npm-guard.sarif
       - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
