@@ -1,5 +1,6 @@
 import { fetchBody, fetchRetry, FinalError } from "./http.js";
 import { t } from "./i18n.js";
+import { INSTALL_SCRIPTS } from "./types.js";
 
 const REGISTRY = "https://registry.npmjs.org";
 const DOWNLOADS = "https://api.npmjs.org/downloads/point/last-week";
@@ -11,7 +12,9 @@ export interface VersionMeta {
   deprecated?: string;
   /** Conta que publicou esta versão ("GitHub Actions" quando sai por Trusted Publishing). */
   _npmUser?: { name?: string; trustedPublisher?: unknown };
-  dist: { tarball: string; integrity?: string; attestations?: { provenance?: unknown } };
+  dist: { tarball: string; integrity?: string; unpackedSize?: number; attestations?: { provenance?: unknown } };
+  /** Só um binário para uma plataforma (ver isPrebuilt): dispensa baixar o tarball. */
+  prebuilt?: boolean;
 }
 
 export interface Packument {
@@ -28,6 +31,32 @@ export function parseSpec(spec: string): { name: string; version?: string } {
   return { name: spec };
 }
 
+/** Sistema ou processador no nome do pacote: `@esbuild/linux-x64`, `lightningcss-darwin-arm64`, `@rollup/rollup-win32-x64-msvc`. */
+const PLATFORM_NAME = /(^|[-_./@])(linux|linuxmusl|darwin|macos|osx|win32|windows|freebsd|openbsd|netbsd|sunos|android|openharmony|aix|x64|x86|ia32|arm64|arm|aarch64|x86_64|amd64)([-_./]|$)/i;
+const NATIVE_FILE = /\.(node|wasm|json|exe|dll|so|dylib|d\.[cm]?ts)$/i;
+/** Se algum caminho de `main`/`exports` pode ser JavaScript. Sem extensão também: `"main": "index"` carrega o index.js. */
+function hasCodeEntry(v: unknown, depth = 0): boolean {
+  if (typeof v === "string") return !NATIVE_FILE.test(v);
+  return !!v && typeof v === "object" && depth < 20 && Object.values(v).some((x) => hasCodeEntry(x, depth + 1));
+}
+interface Manifest { os?: unknown; cpu?: unknown; main?: unknown; exports?: unknown; scripts?: Record<string, string>; gypfile?: unknown; dist?: { unpackedSize?: unknown } }
+/** Abaixo disto, baixar e analisar sai barato, e um pacote só de JavaScript dificilmente chega lá. */
+const PREBUILT_MIN_BYTES = 1_000_000;
+/**
+ * Pacote que só traz um binário nativo para uma plataforma (esbuild, swc, rollup… publicam dezenas): baixar todos
+ * custaria centenas de MB e não há JavaScript para analisar. Quem decide é o registry, e não o `os`/`cpu` do lockfile,
+ * que um PR pode escrever à mão; e declarar `os` não basta (o systeminformation declara oito sistemas e é JavaScript):
+ * o nome tem de citar a plataforma, o pacote tem de ser grande e não pode ter script de instalação nem ponto de
+ * entrada em JavaScript. `versions` são todas as publicadas: se alguma tinha o binário como `main` e esta não tem
+ * `main`, quem carrega o pacote pelo nome receberia um index.js.
+ */
+export function isPrebuilt(name: string, m: Manifest, versions: readonly (Manifest | null)[] = []): boolean {
+  if (!Array.isArray(m.os) && !Array.isArray(m.cpu)) return false;
+  if (!PLATFORM_NAME.test(name) || m.gypfile === true || !(Number(m.dist?.unpackedSize) >= PREBUILT_MIN_BYTES)) return false;
+  if (INSTALL_SCRIPTS.some((k) => m.scripts?.[k]) || hasCodeEntry(m.main) || hasCodeEntry(m.exports)) return false;
+  return !!m.main || !!m.exports || !versions.some((v) => typeof v?.main === "string" && NATIVE_FILE.test(v.main));
+}
+
 /**
  * Só o que o npm-guard usa do packument. O original traz o README e o package.json inteiro de cada versão já
  * publicada (o do `next`, com milhares de canaries, tem dezenas de MB): guardar milhares deles até o fim do scan
@@ -35,6 +64,7 @@ export function parseSpec(spec: string): { name: string; version?: string } {
  */
 function compact(p: Packument): Packument {
   const versions: Record<string, VersionMeta> = {};
+  const all = Object.values(p.versions ?? {});
   for (const [v, m] of Object.entries(p.versions ?? {})) {
     if (!m || typeof m !== "object") continue;
     versions[v] = {
@@ -44,6 +74,7 @@ function compact(p: Packument): Packument {
       deprecated: m.deprecated,
       _npmUser: m._npmUser ? { name: m._npmUser.name, trustedPublisher: m._npmUser.trustedPublisher } : undefined,
       dist: { tarball: m.dist?.tarball, integrity: m.dist?.integrity, attestations: m.dist?.attestations },
+      ...(isPrebuilt(p.name, m, all) ? { prebuilt: true } : {}),
     };
   }
   return { name: p.name, "dist-tags": p["dist-tags"] ?? {}, versions, time: p.time ?? {}, maintainers: p.maintainers };

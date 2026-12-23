@@ -76,7 +76,7 @@ HIGH   100  widget@1.0.1  [updated from 1.0.0]
 | What was measured | Result |
 |---|---|
 | Legitimate libraries compromised in real attacks, compared with the previous version | **201 of 206** with an alert, 180 HIGH |
-| Real packages made to attack | **481 of 499** with an alert, 364 HIGH |
+| Real packages made to attack | **481 of 499** with an alert, 366 HIGH |
 | False alarms: same-major updates of legitimate packages | **0 HIGH** and 3 MEDIUM out of 481 |
 | False alarms: major updates of legitimate packages | 13 HIGH and 15 MEDIUM out of 452 |
 
@@ -304,8 +304,9 @@ Each signal adds points, capped at 100. **LOW** is up to 24, **MEDIUM** is 25 to
 | Publishes to npm **and** looks up the maintainer's packages or injects an install script, in the same file (self-spreading malware, like Shai-Hulud) | 50 |
 | New version started using network, `child_process`, sensitive paths, browser passwords, wallet data, persistence, `.bashrc`/`.zshrc`, `npm publish` or obfuscated code | 30 each |
 | Registers the machine as a GitHub Actions runner or creates a workflow with `toJSON(secrets)` | 40 |
-| References a data collection service (oastify, Burp Collaborator, interactsh, webhook.site, pipedream, Discord webhook), in the code or in the install script | 40 |
+| References a data collection service (oastify, Burp Collaborator, interactsh, webhook.site, pipedream, Discord webhook, Telegram bot), in the code or in the install script | 40 |
 | Code hidden after 150+ spaces on the same line (off screen in the editor and in the diff) | 40 |
+| Run of 16+ invisible characters, hiding code inside text that looks empty (GlassWorm) | 40 |
 | A new version added an install script (the previous one had none) | 30 |
 | Reads the clipboard **and** has a hardcoded wallet address, in the same file | 35 |
 | Passwords, cookies or cards saved in the browser (`Login Data`, `logins.json`, `key4.db`…) or the key that decrypts them (Keychain, DPAPI, Linux keyring) | 30 |
@@ -321,10 +322,11 @@ Each signal adds points, capped at 100. **LOW** is up to 24, **MEDIUM** is 25 to
 | Obfuscated identifiers (`_0x…` style) | 25 |
 | Reads all of `process.env` or secret-like variables **and** uses the network, in the same file | 25 |
 | The install script runs a file that downloads, decodes or runs commands | 30 |
+| Installs an executable (`bin`) named after a system command (`node`, `npm`, `git`…), which runs instead of the real one | 30 |
 | The install script runs an unreadable file (binary, encrypted, too large or nested too deeply) | 25 |
 | JS file too large for full analysis (over 5 MB; up to 50 MB, checked as text), new or changed | 20 |
 | `child_process` | 20 |
-| Install script that downloads or runs commands or packages (`curl`, `wget`, `sh`, `npx`…) | 20 |
+| Install script that downloads or runs commands or packages (`curl`, `wget`, `sh`, `npx`, `git clone`, `python -c`…), directly or through another of its scripts (`npm run x`) | 20 |
 | Decodes base64 **and** executes, in the same file | 20 |
 | `eval` / `new Function` / `new module.constructor` | 15 |
 | Published by an account that never published the package before (no provenance) | 15 |
@@ -389,6 +391,8 @@ It uses Node's built-in test runner, with **no extra dependencies**, and runs **
 
 - **Analyzer**: fixtures with attack patterns described in public incident reports (reading `~/.npmrc` and `~/.ssh`, `process.env` sent in a request, base64 + `eval`, obfuscation, `curl | sh`) and benign fixtures, to make sure they raise no alarm.
 - **Tarballs built to deceive**: the tar reader follows the rules of the tar npm uses to install (file types, zero blocks, base-256 sizes, PAX headers, bad checksums); code in a file without a `.js` extension loaded through `main`, `bin`, `exports` or `require` is analyzed.
+- **Disguised names**: `require` with the module name in a constant, in pieces (`join`, `reverse`, `concat`, `replace`), in base64, hex or character codes, through `Module._load` or a renamed `createRequire`; `fetch` and `process` under another name; paths like `~/.npmrc` built bit by bit; code in invisible characters.
+- **A lockfile that lies**: a dependency marked by hand as bundled (`inBundle`) or as a per-platform binary (`os`/`cpu`), which npm installs all the same, is analyzed.
 - **Hidden install scripts**: a script that only exists in the `package.json` inside the tarball, a `binding.gyp` that runs commands (npm runs `node-gyp` on its own) and scripts of bundled dependencies (`bundleDependencies`).
 - **Unreadable files**: code hidden after thousands of nested parentheses (which overflows the parser's stack) or written in syntax the parser does not read (Flow, JSX) is still analyzed, as text.
 - **Data theft and self-spreading malware**: browser passwords, crypto wallets, clipboard address swaps, persistence, npm publishing and GitHub runners, each rule with cases that must alert and legitimate cases measured in real projects (axios, @sentry/node, dotenvx, nx, webpack, @octokit, puppeteer, playwright).
@@ -417,7 +421,7 @@ npm-guard is a **heuristic**: a high score calls for manual review; a low score 
 - **It does not tell intent apart.** It sees behavior. A compromised version of a legitimate library shows the same signals as the original; the **diff** is what helps.
 - **Provenance does not prove a version is legitimate.** Losing it on a version whose predecessors had it (`provenance-lost`) points to a stolen account, but having it clears nothing: of the 219 compromised libraries in Datadog's dataset, **20, all from 2026** (TanStack, Red Hat, OpenSearch and others), were published by the project's own GitHub Actions, with provenance, because the attack took over CI and not just a token. That is why npm-guard gives no discount to versions with provenance: we measured such a discount, and it would have taken 7 of those versions out of HIGH.
 - **The diff is per package, not per file.** In a new version, a behavior the package already had in some file (network, `child_process`…) does not score again when it shows up in a new file. That avoids alarms on every build-tool update, but a library that already runs processes can gain another one without an alert; signals combined in the same file (`env-exfil`, `decode-exec`) and the publishing signals still apply.
-- **JavaScript only**: `.js`, `.cjs` and `.mjs` files, the files install scripts run, and the ones Node can load as JavaScript (`main`, `bin`, `exports` and `require` with a fixed string, any extension). A `require` whose name is built at runtime is not followed. Files over 5 MB (bundles like `plotly.js`'s) are checked as text only, up to 50 MB; above that, they are not read. Binaries and WASM are not inspected, and per-platform binary packages (`@esbuild/*`) only get their metadata analyzed.
+- **JavaScript only**: `.js`, `.cjs` and `.mjs` files, the files install scripts run, and the ones Node can load as JavaScript (`main`, `bin`, `exports` and `require` with a fixed string, any extension). Module names and paths built from constants and simple string operations are resolved; those that depend on something that only exists at runtime (a custom decoding function, a file that is read, the network) are not. Files over 5 MB (bundles like `plotly.js`'s) are checked as text only, up to 50 MB; above that, they are not read. Binaries and WASM are not inspected, and packages with only a binary for one platform (`@esbuild/*`: the name mentions the platform, over 1 MB, no install script and no JavaScript entry point) only get their metadata analyzed.
 - **`yarn.lock` does not tell devDependencies apart**: the format does not record it, so `--prod` is ignored (with a warning). Yarn 2+ also does not store the sha512 hash, so the lockfile integrity check does not apply there.
 - **Typosquatting by edit distance only**: it compares against the 5,000 most downloaded packages and ignores popular names shorter than 5 letters to avoid false positives. Imitations with a prefix or suffix (`plain-crypto-js` vs `crypto-js`, `react-dom-builtin`, `express-v4`) are not caught by this rule, but the other signals usually catch them: of the 76 malicious packages in Datadog's dataset named after a popular package plus an affix that pretends to be the same package (`-js`, `-v4`, `-latest`, `plain-`, `node-`…), 74 are HIGH counting the version's age (install script, newly created package). A rule for these names was measured and dropped: it would add 1 case and flag legitimate names such as `dedent-js` and `http-proxy-3`.
 - **The worm rule sees the usual way of publishing.** `worm-publish` catches `npm publish` (and equivalents) together with a search for the maintainer's packages or a rewritten install script. Malware that publishes by calling the registry API directly (a `PUT` on the package), without the CLI, is not caught by it; the other signals (token, network, new install script) still apply.
@@ -426,7 +430,7 @@ npm-guard is a **heuristic**: a high score calls for manual review; a low score 
 - **Registry mirrors** (Artifactory, Nexus, Verdaccio, npmmirror): the package is analyzed from npm, as long as the lockfile has the sha512 hash, and that hash must be the one published on npm (otherwise it is high risk). The same goes for a `package-lock.json` without `resolved` (npm's `omit-lockfile-registry-resolved` option). A **private** package on the mirror, not on npm, shows up in the not-analyzed list. If nothing could be analyzed, the result warns instead of saying all is well.
 - **Tested against real malware, with caveats.** It ran on 721 samples from [Datadog's public dataset](https://github.com/DataDog/malicious-software-packages-dataset) (2024 to 2026), read as text only, on an isolated machine:
   - **compromised legitimate libraries**, compared with the previous version, as in a PR: **180 of 206 HIGH** and 201 (98%) with an alert. Counting the version's age on the day after discovery (`recent-release`), **200** HIGH; with the 3-day quarantine (`min-age: 3`), **204**;
-  - **packages made to attack**, scored as on the day they were found: **364 of 499 HIGH** and 481 (96%) with an alert. Counting the version's age, **422** HIGH; with the 3-day quarantine, **472**. The ones that pass almost always have no code that runs on install (they only squat the name, are spam or ship only a binary) or keep the malicious code in a dependency, which the lockfile `scan` analyzes separately;
+  - **packages made to attack**, scored as on the day they were found: **366 of 499 HIGH** and 481 (96%) with an alert. Counting the version's age, **421** HIGH; with the 3-day quarantine, **471**. The ones that pass almost always have no code that runs on install (they only squat the name, are spam or ship only a binary) or keep the malicious code in a dependency, which the lockfile `scan` analyzes separately;
   - **a backdoor added to a library that already used the network is only caught if the address is written in the call.** `xrpl` and `@solana/web3.js` started sending private keys to a new domain with a `fetch("https://…")`, and `new-endpoint` flags it (MEDIUM; HIGH counting the version's age). An address built at run time, or a domain the library already called, gets through;
   - the dataset was built mostly with GuardDog, another detection tool, so the numbers may favor tools that look for similar patterns. The 9 attack reproductions in the automated tests are rebuilt from public reports.
 - **Tested in a real Action**, in a test repository on GitHub, with real PRs: a common dependency, a dependency with an install script (fails, then gets approved in `.npm-guard.json`), a Dependabot PR, a monorepo with pnpm and yarn in subfolders (one job per lockfile), a tampered lockfile (`resolved` and integrity swapped: HIGH 100, fails the job and shows up in Code scanning) and a PR with 1,295 new dependencies. The problems found there (a lockfile source swap that skipped analysis, an alert that did not show up in Code scanning, one lockfile's comment overwritten by another's, and the cache not being saved on a failing PR) were fixed.
@@ -456,6 +460,7 @@ src/
   registry.ts       registry.npmjs.org and api.npmjs.org
   tarball.ts        download, hash check and a minimal tar/gzip reader
   analyzer.ts       AST detection rules
+  resolve.ts        what a name or string is worth: constants, pieces, encodings and aliases of require/fetch/process
   typosquat.ts      edit distance with transpositions against popular names
   popular.ts        the 5,000 most downloaded packages (generated by scripts/update-popular.mjs)
   score.ts          weights and risk level
