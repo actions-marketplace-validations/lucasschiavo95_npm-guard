@@ -83,11 +83,11 @@ export const parseLevel = (s: string): number =>
 const DISCLAIMER = () => t("Aviso: heurística, não garantia. Pontuação alta merece revisão manual; baixa não prova que é seguro.",
   "Note: a heuristic, not a guarantee. A high score calls for manual review; a low one does not prove it is safe.");
 
-/** Fora do modo --base, nada analisado e algo pulado: um "tudo certo" ali seria falso (ex.: lockfile de registry próprio). */
 /** No modo PR, as entradas "igual" são só as que o OSV acusou (já estavam no lockfile): não contam como mudança do PR. */
 const changedCount = (r: ScanResult) => r.entries.filter((e) => e.status !== "igual").length;
 const OSV_FAILED = () => t("A consulta à base de malware conhecido (OSV) falhou; o resto da análise rodou normalmente.",
   "The known-malware lookup (OSV) failed; the rest of the analysis ran normally.");
+/** Fora do modo --base, nada analisado e algo pulado: um "tudo certo" ali seria falso (ex.: lockfile de registry próprio). */
 const nothingAnalyzed = (r: ScanResult) => !r.baseMode && r.entries.length === 0 && r.skipped.length > 0;
 
 export function printScan(r: ScanResult, minLevel: number): void {
@@ -103,8 +103,8 @@ export function printScan(r: ScanResult, minLevel: number): void {
 
   const first = !r.baseMode && r.entries.length > 0 && r.entries.every((e) => e.status === "primeiro-scan");
   if (first) {
-    log(c.dim(t("Primeiro scan deste lockfile. Ferramentas de build (vite, prisma, esbuild…) usam processos e rede por natureza.",
-      "First scan of this lockfile. Build tools (vite, prisma, esbuild…) use processes and the network by nature.")));
+    log(c.dim(t("Primeiro scan deste lockfile. Pacotes com script de instalação, pouco baixados ou recém-criados costumam aparecer.",
+      "First scan of this lockfile. Packages with an install script, rarely downloaded or freshly created usually show up.")));
     log(c.dim(t("Depois de revisar, rode `npm-guard baseline` para aceitar o estado atual: daí em diante só o que mudar alerta.",
       "After reviewing, run `npm-guard baseline` to accept the current state: from then on only what changes alerts.")));
   }
