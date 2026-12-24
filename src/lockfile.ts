@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { t } from "./i18n.js";
+import { asMap, asText, readYaml, readYarn1, type Yaml, type YamlMap } from "./lock-format.js";
 
 export interface LockDep {
   name: string;
@@ -27,10 +28,15 @@ export interface SkippedDep {
   /** Como em LockDep. */
   file?: string;
 }
+/** A origem como aparece nos relatórios: a de um pacote com um arquivo por sistema junta várias URLs. */
+export const shortSource = (d: { source?: string }): string => (d.source && d.source.length > 200 ? `${d.source.slice(0, 200)}…` : d.source ?? "");
 export type LockFormat = "npm" | "yarn" | "pnpm" | "bun";
+/** Dependência que recebe um patch do repositório na instalação (`npm patch`, `patchedDependencies` do pnpm e do bun). */
+export interface Patch { id: string; hash: string }
 export interface ParsedLock {
   deps: LockDep[];
   skipped: SkippedDep[];
+  patches: Patch[];
   lockfileVersion: number;
   format: LockFormat;
   /** false quando o formato não diz o que é devDependency (yarn): `--prod` não filtra nada. */
@@ -73,6 +79,16 @@ const viaMirror = (url: string, name: string, version: string, integrity?: strin
   return !!m && m.name === name && m.path.endsWith(`-${version}.tgz`) && !!sha512(integrity);
 };
 
+/**
+ * O nome vira pasta dentro de `node_modules`: com `..`, o pnpm até a 10.34.4 e a 11.10 gravava o pacote fora dela
+ * (CVE-2026-82392 e GHSA-qrv3-253h-g69c), mesmo com `--ignore-scripts`. Nenhum gerenciador escreve um nome assim.
+ */
+function checkName(name: string): void {
+  if (/(^|[\\/])\.\.?([\\/]|$)|^[\\/]|\\/.test(name))
+    throw new Error(t(`O lockfile tem um nome de pacote que sai da pasta de instalação: ${JSON.stringify(name.slice(0, 80))}. Nenhum gerenciador grava isso: pode ser uma tentativa de escrever fora de node_modules.`,
+      `The lockfile has a package name that escapes the install folder: ${JSON.stringify(name.slice(0, 80))}. No package manager writes that: it may be an attempt to write outside node_modules.`));
+}
+
 /** URL de download para comparar: o registry npm e o espelho do yarn são o mesmo; o `#sha1` do yarn 1 não conta. */
 export function sourceOf(url: string | undefined): string {
   if (!url) return "";
@@ -100,7 +116,9 @@ function sameTarball(a: LockDep, b: LockDep): boolean {
 class Collector {
   private readonly byId = new Map<string, LockDep[]>();
   skipped = new Map<string, SkippedDep>();
+  patches: Patch[] = [];
   add(d: LockDep) {
+    checkName(d.name);
     const id = `${d.name}@${d.version}`;
     const list = this.byId.get(id);
     if (!list) { this.byId.set(id, [d]); return; }
@@ -154,12 +172,13 @@ export function parseLockfiles(files: readonly string[]): ParsedLock {
   const [main, ...others] = files.map(parseLockfile);
   if (!others.length) return main;
   const c = new Collector();
+  c.patches = [main, ...others].flatMap((p) => p.patches);
   [main, ...others].forEach((p, i) => {
     const file = i ? { file: files[i] } : {};
     for (const d of p.deps) c.add({ ...d, ...file });
     for (const s of p.skipped) c.skip(s.name, s.version, s.reason, s.source, i ? files[i] : undefined);
   });
-  return { ...main, deps: c.deps, skipped: [...c.skipped.values()], knowsDev: [main, ...others].every((p) => p.knowsDev) };
+  return { ...main, deps: c.deps, skipped: [...c.skipped.values()], patches: c.patches, knowsDev: [main, ...others].every((p) => p.knowsDev) };
 }
 
 export function parseLockfile(file: string): ParsedLock {
@@ -171,12 +190,21 @@ export function parseLockfile(file: string): ParsedLock {
   if (/bun\.lockb$/.test(basename(file)))
     throw new Error(t("O bun.lockb (binário) não é suportado. Gere o bun.lock em texto com: bun install --save-text-lockfile",
       "bun.lockb (binary) is not supported. Generate the text bun.lock with: bun install --save-text-lockfile"));
-  const text = readFileSync(file, "utf8");
-  // O formato vem do conteúdo, não do nome: a Action salva o lockfile da branch base com outro nome.
-  if (/^\s*\{/.test(text)) {
-    const bun = parseBunLock(text);
-    return bun ?? parseNpmLock(text);
-  }
+  const parsed = parseText(readFileSync(file, "utf8").replace(/^\ufeff/, ""));
+  // O formato vem do conteúdo, não do nome: a Action salva o lockfile da branch base com outro nome. Mas o gerenciador
+  // vai pelo nome: um yarn.lock que parece do pnpm seria lido aqui de um jeito e instalado de outro.
+  const expected = FORMAT_OF[basename(file)];
+  if (expected && expected !== parsed.format)
+    throw new Error(t(`O ${basename(file)} tem o conteúdo de um lockfile do ${parsed.format}, não do ${expected}.`, `${basename(file)} has the contents of a ${parsed.format} lockfile, not a ${expected} one.`));
+  return parsed;
+}
+
+const FORMAT_OF: Record<string, LockFormat | undefined> = {
+  "npm-shrinkwrap.json": "npm", "package-lock.json": "npm", "pnpm-lock.yaml": "pnpm", "yarn.lock": "yarn", "bun.lock": "bun",
+};
+
+function parseText(text: string): ParsedLock {
+  if (/^\s*\{/.test(text)) return parseBunLock(text) ?? parseNpmLock(text);
   if (/^lockfileVersion:/m.test(text)) return parsePnpmLock(text);
   if (/^# yarn lockfile v1/m.test(text) || /^__metadata:/m.test(text)) return parseYarnLock(text);
   throw new Error(t("Formato de lockfile não reconhecido (aceita package-lock.json, yarn.lock, pnpm-lock.yaml e bun.lock).", "Unrecognized lockfile format (supported: package-lock.json, yarn.lock, pnpm-lock.yaml and bun.lock)."));
@@ -187,6 +215,7 @@ interface NpmLockEntry {
   name?: string; version?: string; resolved?: string; integrity?: string; link?: boolean;
   dev?: boolean; inBundle?: boolean; bundled?: boolean;
   bundleDependencies?: unknown; bundledDependencies?: unknown;
+  patched?: { path?: string; integrity?: string }; // npm 12, lockfileVersion 4
   dependencies?: Record<string, NpmLockEntry>; // v1: árvore aninhada
 }
 interface NpmLock { lockfileVersion?: number; packages?: Record<string, NpmLockEntry>; dependencies?: Record<string, NpmLockEntry> }
@@ -219,10 +248,22 @@ function parseNpmLock(text: string): ParsedLock {
     throw new Error(t(`O lockfile não é um JSON válido (${(e as Error).message}).`, `The lockfile is not valid JSON (${(e as Error).message}).`));
   }
   const lockfileVersion = lock?.lockfileVersion ?? 1;
+  // O npm 12 grava a versão 4 (patches), com os pacotes no mesmo lugar, e recusa as que não conhece.
+  if (typeof lockfileVersion !== "number" || lockfileVersion > 4)
+    throw new Error(t(`O lockfileVersion ${JSON.stringify(lockfileVersion)} do package-lock.json não é suportado (aceita do 1 ao 4).`,
+      `package-lock.json lockfileVersion ${JSON.stringify(lockfileVersion)} is not supported (1 to 4 are).`));
   const c = new Collector();
 
   const consider = (name: string, v: NpmLockEntry | null | undefined, bundled: boolean): void => {
-    if (!v || !v.version || v.link) return;
+    if (!v || v.link === true) return;
+    for (const k of ["name", "version", "resolved", "integrity"] as const)
+      if (v[k] != null && typeof v[k] !== "string")
+        throw new Error(t(`O lockfile tem um "${k}" que não é texto, em ${name}.`, `The lockfile has a "${k}" that is not a string, in ${name}.`));
+    if (!v.version) {
+      // O npm instala do `resolved` mesmo sem a versão. Sem os dois não há o que baixar (opcional não instalada).
+      if (v.resolved) c.skip(name, undefined, t("sem versão no lockfile", "no version in the lockfile"), v.resolved);
+      return;
+    }
     // Embutido: o código vem dentro do tarball do pacote pai, que é analisado.
     if (bundled) return c.skip(name, v.version, t("embutido no pacote pai", "bundled inside its parent package"));
     const resolved = v.resolved;
@@ -246,12 +287,15 @@ function parseNpmLock(text: string): ParsedLock {
     for (const [path, v] of Object.entries(lock.packages)) {
       const idx = path.lastIndexOf("node_modules/");
       if (idx === -1) continue; // raiz e workspaces
+      checkName(path.slice(path.search(/(^|\/)node_modules\//)).replace(/^\//, ""));
+      if (v?.patched) c.patches.push({ id: `${v.name ?? path.slice(idx + "node_modules/".length)}@${v.version ?? "?"}`, hash: String(v.patched.integrity) });
       consider(v.name ?? path.slice(idx + "node_modules/".length), v, v.inBundle === true && bundledInParent(path, lock.packages));
     }
   } else if (lock?.dependencies) {
     // lockfileVersion 1 (npm 6): árvore aninhada
     const walk = (tree: Record<string, NpmLockEntry>, nested = false) => {
       for (const [name, v] of Object.entries(tree)) {
+        checkName(name);
         // O v1 não diz quem embute: vale o `bundled` de uma dependência aninhada e sem URL própria, como o npm 6 grava.
         consider(name, v, nested && v?.bundled === true && !v.resolved);
         if (v?.dependencies) walk(v.dependencies, true);
@@ -262,7 +306,7 @@ function parseNpmLock(text: string): ParsedLock {
     throw new Error(t("Arquivo não parece um package-lock.json (sem 'packages' nem 'dependencies').", "File does not look like a package-lock.json (no 'packages' or 'dependencies')."));
   }
 
-  return { deps: c.deps, skipped: [...c.skipped.values()], lockfileVersion, format: "npm", knowsDev: true };
+  return { deps: c.deps, skipped: [...c.skipped.values()], patches: c.patches, lockfileVersion, format: "npm", knowsDev: true };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -299,6 +343,7 @@ interface BunLock {
   lockfileVersion?: number;
   workspaces?: Record<string, { dependencies?: Record<string, string>; optionalDependencies?: Record<string, string>; peerDependencies?: Record<string, string> }>;
   packages?: Record<string, unknown[]>;
+  patchedDependencies?: Record<string, string>;
 }
 
 /** O bun.lock, ou null se o texto não for um (é então um package-lock.json). */
@@ -350,14 +395,18 @@ function parseBunLock(text: string): ParsedLock | null {
   }
 
   const c = new Collector();
+  for (const [id, path] of Object.entries(lock.patchedDependencies ?? {})) c.patches.push({ id, hash: String(path) });
   for (const [key, entry] of Object.entries(pkgs)) {
+    checkName(key);
     const ident = typeof entry[0] === "string" ? entry[0] : "";
     const [name, spec] = splitSpec(ident);
     if (!name || !spec) continue;
     // Pasta do próprio repositório (workspace, link, file): código que está no PR.
     if (/^(workspace|link|file|root):/.test(spec)) continue;
     const registry = entry[1];
-    const integrity = entry.find((x): x is string => typeof x === "string" && x.startsWith("sha512-"));
+    // O bun só lê a integridade no lugar dela: depois do objeto com as dependências. Em outra posição ele não confere nada.
+    const hash = entry[typeof registry === "string" ? 3 : 2];
+    const integrity = typeof hash === "string" && hash.startsWith("sha512-") ? hash : undefined;
     const fromRegistry = /^\d/.test(spec) && typeof registry === "string" && (registry === "" || /^https:\/\/registry\.npmjs\.org\/?$/.test(registry));
     // Registry próprio (mirror): o bun grava só o endereço do registry, e confere o tarball com a integridade.
     const mirror = !fromRegistry && /^\d/.test(spec) && typeof registry === "string" && /^https?:\/\/[^\s]+$/.test(registry) && !!integrity;
@@ -374,53 +423,11 @@ function parseBunLock(text: string): ParsedLock | null {
     }
     c.add({ name, version: spec, integrity, dev: !prod.has(key), ...(mirror ? { mirror } : {}) });
   }
-  return { deps: c.deps, skipped: [...c.skipped.values()], lockfileVersion: lock.lockfileVersion ?? 0, format: "bun", knowsDev: true };
+  return { deps: c.deps, skipped: [...c.skipped.values()], patches: c.patches, lockfileVersion: lock.lockfileVersion ?? 0, format: "bun", knowsDev: true };
 }
 
 // ---------------------------------------------------------------------------------------------
-// yarn.lock e pnpm-lock.yaml: blocos "chave:" seguidos de campos indentados. Um leitor de linhas
-// basta para o que interessa (nome, versão, origem, integridade), sem dependência de YAML.
-
-interface Block { key: string; fields: Map<string, string>; children: Map<string, Map<string, string>> }
-
-const unquote = (s: string) => s.trim().replace(/^(["'])(.*)\1$/, "$2");
-
-/** Blocos cujo cabeçalho está na indentação `indent`, dentro do trecho dado. */
-function blocks(lines: string[], indent: number): Block[] {
-  const out: Block[] = [];
-  let cur: Block | null = null;
-  let child: Map<string, string> | null = null;
-  for (const line of lines) {
-    if (!line.trim() || line.trimStart().startsWith("#")) continue;
-    const ind = line.length - line.trimStart().length;
-    if (ind < indent) break;
-    if (ind === indent) {
-      cur = { key: line.trim().replace(/:$/, ""), fields: new Map(), children: new Map() };
-      child = null;
-      out.push(cur);
-      continue;
-    }
-    if (!cur) continue;
-    const m = line.trim().match(/^("[^"]*"|'[^']*'|[^\s:]+):?\s*(.*)$/);
-    if (!m) continue;
-    const [k, v] = [unquote(m[1]), m[2].trim()];
-    if (ind === indent + 2) {
-      cur.fields.set(k, unquote(v));
-      child = v === "" ? new Map() : null;
-      if (child) cur.children.set(k, child);
-    } else if (child && ind === indent + 4) child.set(k, unquote(v));
-  }
-  return out;
-}
-
-/** Linhas depois de "secao:" no nível 0 (até a próxima seção do nível 0). */
-function section(lines: string[], name: string): string[] {
-  const i = lines.findIndex((l) => l === `${name}:`);
-  if (i === -1) return [];
-  const rest = lines.slice(i + 1);
-  const end = rest.findIndex((l) => /^\S/.test(l));
-  return end === -1 ? rest : rest.slice(0, end);
-}
+// yarn.lock e pnpm-lock.yaml: lidos por lock-format.ts, que dá erro no que não entende.
 
 /** "name@spec" → nome (com escopo) e o resto. */
 function splitSpec(spec: string): [string, string] {
@@ -429,29 +436,35 @@ function splitSpec(spec: string): [string, string] {
 }
 
 function parseYarnLock(text: string): ParsedLock {
-  const lines = text.split(/\r?\n/);
   const berry = /^__metadata:/m.test(text);
   const c = new Collector();
-  for (const b of blocks(lines, 0)) {
-    if (b.key === "__metadata") continue;
-    const firstSpec = unquote(b.key.split(/,\s*/)[0]);
-    const version = b.fields.get("version");
-    if (!version) continue;
-    if (berry) {
-      // resolution: "nome@npm:1.2.3" é do registry; workspace:, patch:, link:, git, URL… não.
-      const res = b.fields.get("resolution") ?? "";
-      const [name, rest] = splitSpec(res);
+  if (berry) {
+    for (const [key, entry] of readYaml(text, "yarn")[0] ?? []) {
+      if (key === "__metadata") continue;
+      const b = asMap(entry);
+      const version = asText(b.get("version"));
+      // resolution: "nome@npm:1.2.3" é do registry; workspace:, patch:, link:, git, URL… não. O yarn instala por ele,
+      // mesmo sem o `version`.
+      const [name, rest] = splitSpec(asText(b.get("resolution")) ?? "");
+      for (const spec of key.split(/,\s*/)) checkName(splitSpec(spec)[0]);
+      for (const dep of asMap(b.get("dependencies")).keys()) checkName(dep);
       if (/^workspace:/.test(rest)) continue;
       // Patch de compatibilidade embutido no próprio yarn (typescript, resolve, fsevents): o pacote original
       // do npm aparece em outra entrada e é analisado lá.
       if (/^patch:.*#optional!builtin</.test(rest)) continue;
-      if (!/^npm:\d/.test(rest)) { c.skip(name || splitSpec(firstSpec)[0], version, outside(rest), rest); continue; }
+      // "npm:1.2.3::__archiveUrl=…": baixado dessa URL, e não do registry.
+      if (!/^npm:\d[^:]*$/.test(rest)) { c.skip(name || splitSpec(key.split(/,\s*/)[0])[0], version, outside(rest), rest); continue; }
       c.add({ name, version: rest.slice(4), dev: false });
-    } else {
-      const resolved = b.fields.get("resolved") ?? "";
-      const declared = splitSpec(firstSpec)[0];
+    }
+  } else {
+    for (const { spec, fields } of readYarn1(text)) {
+      const version = fields.get("version");
+      const resolved = fields.get("resolved") ?? "";
+      const declared = splitSpec(spec)[0];
+      checkName(declared);
+      if (!version) { c.skip(declared, undefined, t("sem versão no lockfile", "no version in the lockfile"), resolved); continue; }
       if (!resolved) { c.skip(declared, version, t("sem URL de origem no lockfile", "no source URL in the lockfile"), ""); continue; }
-      const integrity = sha512(b.fields.get("integrity"));
+      const integrity = sha512(fields.get("integrity"));
       if (!REGISTRY_HOSTS.test(resolved)) {
         // O nome real vem da URL do tarball (no alias "x@npm:outro@1", o pacote baixado é "outro").
         const m = mirrorTarball(resolved);
@@ -463,12 +476,12 @@ function parseYarnLock(text: string): ParsedLock {
       c.add({ name: decodeURIComponent(path), version, integrity, resolved, dev: false });
     }
   }
-  return { deps: c.deps, skipped: [...c.skipped.values()], lockfileVersion: berry ? 2 : 1, format: "yarn", knowsDev: false };
+  return { deps: c.deps, skipped: [...c.skipped.values()], patches: c.patches, lockfileVersion: berry ? 2 : 1, format: "yarn", knowsDev: false };
 }
 
 /** Chave de pacote do pnpm → nome e versão. v5: "/nome/1.0.0_peer"; v6: "/nome@1.0.0(peer)"; v9: "nome@1.0.0". */
 function pnpmKey(key: string, v5: boolean): [string, string] | null {
-  let k = unquote(key).replace(/^\//, "");
+  let k = key.replace(/^\//, "");
   if (v5) {
     const i = k.lastIndexOf("/");
     if (i <= 0) return null;
@@ -487,94 +500,103 @@ function pnpmKey(key: string, v5: boolean): [string, string] | null {
 function parsePnpmLock(text: string): ParsedLock {
   const c = new Collector();
   let lockfileVersion = 0;
-  let doc: string[] = [];
-  const flush = () => {
-    if (doc.some((l) => /^lockfileVersion:/.test(l))) lockfileVersion = Math.max(lockfileVersion, parsePnpmDoc(doc, c));
-    doc = [];
-  };
-  for (const line of text.split(/\r?\n/)) {
-    if (/^---\s*$/.test(line)) flush();
-    else doc.push(line);
-  }
-  flush();
-  return { deps: c.deps, skipped: [...c.skipped.values()], lockfileVersion, format: "pnpm", knowsDev: true };
+  for (const doc of readYaml(text, "pnpm")) lockfileVersion = Math.max(lockfileVersion, parsePnpmDoc(doc, c));
+  return { deps: c.deps, skipped: [...c.skipped.values()], patches: c.patches, lockfileVersion, format: "pnpm", knowsDev: true };
 }
 
 /** Um documento do pnpm-lock.yaml: guarda os pacotes em `c` e devolve o lockfileVersion dele. */
-function parsePnpmDoc(lines: string[], c: Collector): number {
-  const line = lines.find((l) => /^lockfileVersion:/.test(l)) ?? "";
-  const lockfileVersion = Number(unquote(line.slice("lockfileVersion:".length))) || 0;
+function parsePnpmDoc(doc: YamlMap, c: Collector): number {
+  const declared = asText(doc.get("lockfileVersion")) ?? "";
+  const lockfileVersion = Number(declared);
+  // Um formato novo tem os pacotes em outro lugar (o do pnpm 13 já não tem `snapshots`): lido como o antigo, daria zero.
+  if (!(lockfileVersion >= 5 && lockfileVersion < 10))
+    throw new Error(t(`O lockfileVersion "${declared.slice(0, 20)}" do pnpm-lock.yaml não é suportado (aceita do 5 ao 9, do pnpm 5 ao 12).`,
+      `pnpm-lock.yaml lockfileVersion "${declared.slice(0, 20)}" is not supported (5 to 9 are, from pnpm 5 to 12).`));
   const v5 = lockfileVersion < 6;
+  const packages = asMap(doc.get("packages"));
+  checkPnpmNames(doc);
+  // O valor é o hash do patch ou `{hash, path}`.
+  for (const [id, p] of asMap(doc.get("patchedDependencies"))) c.patches.push({ id, hash: asText(p) ?? asText(asMap(p).get("hash")) ?? "" });
+  // O pnpm junta as duas seções: um `resolution` em `snapshots` seria a origem de um pacote que falta em `packages`.
+  for (const [key, snap] of asMap(doc.get("snapshots")))
+    if (asMap(snap).has("resolution")) c.skip(key, undefined, t("origem declarada em `snapshots`", "source declared in `snapshots`"), "snapshots");
 
   // v9 não marca dev por pacote: dev é o que só é alcançável a partir das devDependencies dos importers.
-  const prodReachable = lockfileVersion >= 9 ? pnpmProdSet(lines) : null;
+  const prodReachable = lockfileVersion >= 9 ? pnpmProdSet(doc) : null;
 
-  for (const b of blocks(section(lines, "packages"), 2)) {
-    const nv = pnpmKey(b.key, v5);
-    if (!nv) continue;
-    const [name, version] = nv;
-    const resolution = b.fields.get("resolution") ?? "";
+  for (const [key, entry] of packages) {
+    const nv = pnpmKey(key, v5);
+    const b = asMap(entry);
+    const res = asMap(b.get("resolution"));
+    const field = (k: string) => asText(res.get(k));
+    const [tarball, repo, commit] = [field("tarball"), field("repo"), field("commit")];
     // Pasta local do próprio repositório (`file:./pacote`): é código que está no PR, como o `link` do npm.
-    if (/^\{\s*directory:/.test(resolution)) continue;
-    const integrity = resolution.match(/integrity:\s*([^,}\s]+)/)?.[1];
-    const tarball = resolution.match(/tarball:\s*([^,}\s]+)/)?.[1];
-    const dev = prodReachable ? !prodReachable.has(`${name}@${version}`) : b.fields.get("dev") === "true";
+    if (res.has("directory") && !tarball && !repo) continue;
+    // Chave sem nome@versão ("github.com/dono/repo/commit", até o pnpm 8): o nome vem dos campos do bloco.
+    const [name, version] = nv ?? [asText(b.get("name")) ?? key, asText(b.get("version"))];
+    const integrity = sha512(field("integrity"));
+    const dev = prodReachable ? !prodReachable.has(`${name}@${version}`) : b.get("dev") === "true";
+    const plain = [...res.keys()].every((k) => k === "integrity" || k === "tarball");
     // Dependência declarada pela URL do tarball ("zod443": "https://registry.npmjs.org/zod/-/zod-4.4.3.tgz", como no
     // zod): se a URL é a do registry, ou de um mirror com sha512, é o pacote do npm. Nome e versão vêm da URL.
-    const fromUrl = tarball && !/\b(commit|repo|directory|type):/.test(resolution) ? tarballPackage(tarball) : null;
-    if (fromUrl && sha512(integrity) && (REGISTRY_HOSTS.test(tarball!) || viaMirror(tarball!, fromUrl.name, fromUrl.version, integrity))) {
-      c.add({ name: fromUrl.name, version: fromUrl.version, integrity: sha512(integrity), resolved: tarball, dev, ...(REGISTRY_HOSTS.test(tarball!) ? {} : { mirror: true }) });
+    const fromUrl = tarball && plain ? tarballPackage(tarball) : null;
+    if (fromUrl && integrity && (REGISTRY_HOSTS.test(tarball!) || viaMirror(tarball!, fromUrl.name, fromUrl.version, integrity))) {
+      c.add({ name: fromUrl.name, version: fromUrl.version, integrity, resolved: tarball, dev, ...(REGISTRY_HOSTS.test(tarball!) ? {} : { mirror: true }) });
       continue;
     }
-    // resolution: {integrity: …} é do registry; {tarball: …}, {commit: …, repo: …}, {directory: …} não.
-    if (/\b(tarball|commit|repo|directory|type):/.test(resolution) || !/integrity:/.test(resolution)) {
-      const repo = resolution.match(/repo:\s*([^,}\s]+)/)?.[1];
-      const commit = resolution.match(/commit:\s*([^,}\s]+)/)?.[1];
-      const source = tarball ?? (repo ? `${repo}${commit ? `#${commit}` : ""}` : resolution);
+    // resolution: {integrity: …} é do registry; {tarball: …}, {commit: …, repo: …}, {type: …} não.
+    if (!nv || !version || !plain || tarball || !field("integrity")) {
+      const source = tarball ?? (repo ? `${repo}${commit ? `#${commit}` : ""}` : urlsIn(res).join(" "));
       c.skip(name, version, outside(source), source);
       continue;
     }
-    c.add({ name, version, integrity: sha512(integrity), dev });
+    c.add({ name, version, integrity, dev });
   }
   return lockfileVersion;
 }
 
+/** As URLs de um `resolution` com várias opções (o Node que o próprio pnpm baixa, um arquivo por sistema). */
+function urlsIn(v: Yaml): string[] {
+  if (typeof v === "string") return /^https?:/.test(v) ? [v] : [];
+  return [...new Set([...v.values()].flatMap(urlsIn))];
+}
+
+/** Confere os nomes de todas as dependências declaradas: com um apelido (`apelido: npm:outro@1`), só aparecem aqui. */
+function checkPnpmNames(doc: YamlMap): void {
+  const groups = (m: Yaml | undefined) => {
+    for (const [kind, deps] of asMap(m)) if (/[dD]ependencies$/.test(kind)) for (const name of asMap(deps).keys()) checkName(name);
+  };
+  groups(doc); // um projeto só, até o pnpm 8
+  for (const project of asMap(doc.get("importers")).values()) groups(project);
+  for (const section of ["packages", "snapshots"]) for (const [key, entry] of asMap(doc.get(section))) {
+    groups(entry);
+    if (!/^(file|link):/.test(key)) checkName(key.replace(/^\//, "").split("@", key.startsWith("@") || key.startsWith("/@") ? 2 : 1).join("@"));
+  }
+}
+
 /** Seções dos importers que a instalação de produção também instala (e executa): o pnpm e as dependências de configuração. */
-const PROD_KINDS = new Set(["dependencies", "optionalDependencies", "configDependencies", "packageManagerDependencies"]);
+const PROD_KINDS = ["dependencies", "optionalDependencies", "configDependencies", "packageManagerDependencies"];
 
 /** pnpm v9: nome@versão de tudo que as dependências de produção dos importers alcançam (pela seção snapshots). */
-function pnpmProdSet(lines: string[]): Set<string> {
-  const graph = new Map<string, string[]>();
+function pnpmProdSet(doc: YamlMap): Set<string> {
+  const snapshots = asMap(doc.get("snapshots"));
   const ref = (dep: string, v: string) => (/^[^\d(]/.test(v) && v.includes("@") ? v : `${dep}@${v}`); // alias: "outro@1.0.0"
-  for (const b of blocks(section(lines, "snapshots"), 2)) {
-    const edges: string[] = [];
-    for (const kind of ["dependencies", "optionalDependencies"]) for (const [d, v] of b.children.get(kind) ?? []) edges.push(ref(d, v));
-    graph.set(unquote(b.key), edges);
-  }
-  const roots: string[] = [];
-  const imp = section(lines, "importers");
-  // importers → (projeto) → dependencies/optionalDependencies → nome → version
-  let kind = "";
-  let dep = "";
-  for (const line of imp) {
-    const ind = line.length - line.trimStart().length;
-    const t = line.trim();
-    if (ind === 4) kind = t.replace(/:$/, "");
-    else if (ind === 6) dep = unquote(t.replace(/:$/, ""));
-    else if (ind === 8 && t.startsWith("version:") && PROD_KINDS.has(kind)) {
-      const v = unquote(t.slice("version:".length));
-      if (!v.startsWith("link:")) roots.push(ref(dep, v));
+  const stack: string[] = [];
+  for (const project of asMap(doc.get("importers")).values())
+    for (const kind of PROD_KINDS) for (const [dep, d] of asMap(asMap(project).get(kind))) {
+      const v = asText(asMap(d).get("version"));
+      if (v && !v.startsWith("link:")) stack.push(ref(dep, v));
     }
-  }
   const seen = new Set<string>();
   const out = new Set<string>();
-  const stack = [...roots];
   while (stack.length) {
     const k = stack.pop()!;
     if (seen.has(k)) continue;
     seen.add(k);
     out.add(k.replace(/\(.*$/, ""));
-    for (const e of graph.get(k) ?? []) stack.push(e);
+    const snap = asMap(snapshots.get(k));
+    for (const kind of ["dependencies", "optionalDependencies"])
+      for (const [d, v] of asMap(snap.get(kind))) if (typeof v === "string") stack.push(ref(d, v));
   }
   return out;
 }

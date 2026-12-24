@@ -1,6 +1,7 @@
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import type { Level, Report } from "./types.js";
 import type { ScanResult } from "./scan-lock.js";
+import { shortSource } from "./lockfile.js";
 import { LIMITS, summarize } from "./summary.js";
 import { levelLabel as L, t } from "./i18n.js";
 
@@ -92,6 +93,14 @@ const DISCLAIMER = () => t("Aviso: heurística, não garantia. Pontuação alta 
 const changedCount = (r: ScanResult) => r.entries.filter((e) => e.status !== "igual").length;
 const OSV_FAILED = () => t("A consulta à base de malware conhecido (OSV) falhou; o resto da análise rodou normalmente.",
   "The known-malware lookup (OSV) failed; the rest of the analysis ran normally.");
+/** Patch do repositório: legítimo e comum, mas troca o código do pacote depois da análise. Avisa sem reprovar. */
+const patchNote = (r: ScanResult, quote: (s: string) => string): string => {
+  const list = r.patched!.slice(0, 10).map(quote).join(", ") + (r.patched!.length > 10 ? "…" : "");
+  return r.baseMode
+    ? t(`Este lockfile passou a aplicar um patch do repositório em: ${list}. O npm-guard analisa o pacote publicado, não o patch: revise o arquivo .patch.`,
+      `This lockfile now applies a patch from the repository to: ${list}. npm-guard analyzes the published package, not the patch: review the .patch file.`)
+    : t(`Recebem um patch do repositório, que não é analisado: ${list}.`, `Patched from the repository, which is not analyzed: ${list}.`);
+};
 /** Fora do modo --base, nada analisado e algo pulado: um "tudo certo" ali seria falso (ex.: lockfile de registry próprio). */
 const nothingAnalyzed = (r: ScanResult) => !r.baseMode && r.entries.length === 0 && r.skipped.length > 0;
 
@@ -117,7 +126,7 @@ export function printScan(r: ScanResult, minLevel: number): void {
   if (injected.length) {
     log(`\n${c.red(c.bold(t(`${injected.length} dependência(s) passaram a vir de FORA do registry npm e não podem ser analisadas:`,
       `${injected.length} dependenc${injected.length === 1 ? "y now comes" : "ies now come"} from OUTSIDE the npm registry and cannot be analyzed:`)))}`);
-    for (const s of injected) log(`  ${c.red("•")} ${one(`${s.name}@${s.version ?? "?"}`)}  ${c.dim(one(s.source || t("(sem URL de origem)", "(no source URL)")))}`);
+    for (const s of injected) log(`  ${c.red("•")} ${one(`${s.name}@${s.version ?? "?"}`)}  ${c.dim(one(shortSource(s) || t("(sem URL de origem)", "(no source URL)")))}`);
     log(c.dim(one(t(`  Trocar a origem de um pacote no lockfile é um jeito clássico de injetar código. Se for intencional: ${allowCommand(r.lockfile, "pacote@versão")}`,
       `  Changing a package's source in the lockfile is a classic way to inject code. If it is intended: ${allowCommand(r.lockfile, "package@version")}`))));
   }
@@ -150,6 +159,7 @@ export function printScan(r: ScanResult, minLevel: number): void {
     if (rest > 0) log(c.dim(t(`  … e mais ${rest}`, `  … and ${rest} more`)));
     log();
   }
+  if (r.patched) log(c.yellow(`⚠️  ${one(patchNote(r, (s) => s))}`));
   if (r.osv === "falhou") log(c.yellow(`⚠️  ${OSV_FAILED()}`));
   if (errors.length) {
     log(c.yellow(t(`${errors.length} pacote(s) com erro (rede?). Rode de novo: os que deram certo ficam no cache.`,
@@ -168,7 +178,7 @@ const ICON: Readonly<Record<Level, string>> = { ALTO: "🔴", "MÉDIO": "🟡", 
 const esc = (text: string) =>
   text.replace(/[\r\n]+/g, " ").replace(/[&\\`*_\[\]<>|!~@:#]/g, (ch) => `&#${ch.charCodeAt(0)};`);
 /** Para texto dentro de `código`: só impede que o trecho "escape" do code span. */
-const code = (text: string) => "`" + text.replace(/[`|\r\n<>]/g, "'") + "`";
+export const code = (text: string) => "`" + text.replace(/[`|\r\n<>]/g, "'") + "`";
 
 /** Caminho do lockfile relativo à pasta atual (a raiz do repositório, na Action), com `/`. */
 const relLock = (lockfile: string) => relative(process.cwd(), lockfile).split("\\").join("/");
@@ -203,7 +213,7 @@ export function renderMarkdown(r: ScanResult, minLevel: number): string {
   if (injected.length) {
     out.push(t(`🔴 **${injected.length} dependência(s) passaram a vir de fora do registry npm** e não podem ser analisadas:`,
       `🔴 **${deps(injected.length)} now ${injected.length === 1 ? "comes" : "come"} from outside the npm registry** and cannot be analyzed:`), "");
-    for (const s of injected) out.push(`- ${code(`${s.name}@${s.version ?? "?"}`)}: ${code(s.source || t("sem URL de origem", "no source URL"))}`);
+    for (const s of injected) out.push(`- ${code(`${s.name}@${s.version ?? "?"}`)}: ${code(shortSource(s) || t("sem URL de origem", "no source URL"))}`);
     out.push("", t(`Trocar a origem de um pacote no lockfile é um jeito clássico de injetar código por um PR. Se for intencional, aprove com ${code(allowCommand(r.lockfile, "pacote@versão"))}.`,
       `Changing a package's source in the lockfile is a classic way to inject code through a PR. If it is intended, approve it with ${code(allowCommand(r.lockfile, "package@version"))}.`), "");
   }
@@ -251,6 +261,7 @@ export function renderMarkdown(r: ScanResult, minLevel: number): string {
     for (const e of errors.slice(0, LIMITS.errors)) out.push(`- ${code(`${e.dep.name}@${e.dep.version}`)}: ${esc(e.error ?? "")}`);
     out.push("");
   }
+  if (r.patched) out.push(`⚠️ ${patchNote(r, code)}`, "");
   if (r.osv === "falhou") out.push(`⚠️ ${OSV_FAILED()}`, "");
   out.push(t("<sub>Heurística, não garantia: pontuação alta pede revisão manual; baixa não prova que é seguro.</sub>",
     "<sub>A heuristic, not a guarantee: a high score calls for manual review; a low one does not prove it is safe.</sub>"));
