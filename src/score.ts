@@ -1,3 +1,4 @@
+import type { RemoteDep } from "./remote-deps.js";
 import { INSTALL_SCRIPTS, levelOf, type Finding, type Report, type Signal } from "./types.js";
 import { versionsByDate, type Packument, type VersionMeta } from "./registry.js";
 import { findLookalike } from "./typosquat.js";
@@ -154,14 +155,37 @@ const SIGNALS = {
     reason: (cmds: string) => t(`Instala um executável com o nome de um comando do sistema (${cmds}): dentro dos scripts do projeto, ele roda no lugar do verdadeiro`,
       `Installs an executable named after a system command (${cmds}): inside the project's scripts, it runs instead of the real one`),
   },
+  "url-dependency": {
+    points: 40,
+    reason: (deps: string) => t(`Manda instalar uma dependência de um site, fora do npm: ${deps}. O código de lá pode mudar a qualquer momento e não foi analisado`,
+      `Installs a dependency from a website, outside npm: ${deps}. That code can change at any time and was not analyzed`),
+  },
+  "git-dependency": {
+    points: 15,
+    reason: (deps: string) => t(`Manda instalar uma dependência direto de um repositório git, fora do npm: ${deps}. O código de lá não foi analisado`,
+      `Installs a dependency straight from a git repository, outside npm: ${deps}. That code was not analyzed`),
+  },
   "disguised-url": {
     points: 40,
-    reason: () => t("Endereço escrito de trás para a frente ou em rot13, para não aparecer numa busca por https://",
-      "Address written backwards or in rot13, so a search for https:// does not find it"),
+    reason: () => t("Endereço disfarçado (de trás para a frente, em rot13, base64…), para não aparecer numa busca por https://",
+      "Disguised address (backwards, in rot13, base64…), so a search for https:// does not find it"),
   },
   "drop-and-run": {
     points: 40,
     reason: () => t("Decodifica um conteúdo embutido, grava num arquivo e executa esse arquivo", "Decodes embedded content, writes it to a file and runs that file"),
+  },
+  "disguised-binary": {
+    points: 40,
+    reason: (files: string) => t(`Programa executável com nome de arquivo de dados: ${files}`, `Executable program named like a data file: ${files}`),
+  },
+  "machine-id": {
+    points: 25,
+    reason: () => t("Lê o nome do usuário e o da máquina no mesmo arquivo que usa a rede (identifica quem instalou)",
+      "Reads the user name and the machine name in the same file that uses the network (identifies who installed it)"),
+  },
+  "cover-tracks": {
+    points: 20,
+    reason: () => t("Apaga o arquivo que decodificou e executou, para não deixar rastro", "Deletes the file it decoded and ran, leaving no trace"),
   },
   "eval-require": {
     points: 25,
@@ -243,7 +267,7 @@ export const UNALLOWABLE: ReadonlySet<string> = new Set([...TAMPER, "known-malwa
  * Sinais que o `baseline` nunca aceita automaticamente: pedem revisão humana. Versão recém-publicada e versão
  * que perdeu o provenance também: o baseline aceita o presente, e é justamente aí que um ataque recente estaria.
  */
-const NEVER: readonly SignalId[] = [...TAMPER, "known-malware", "typosquat", "removed-package", "install-script-dangerous", "install-file-dangerous", "opaque-install-file", "bin-shadow", "invisible-code", "disguised-url", "drop-and-run",
+const NEVER: readonly SignalId[] = [...TAMPER, "known-malware", "typosquat", "removed-package", "install-script-dangerous", "install-file-dangerous", "opaque-install-file", "bin-shadow", "invisible-code", "disguised-url", "disguised-binary", "drop-and-run",
   "provenance-lost", "recent-release", "release-quarantine"];
 export const NEVER_BASELINE: readonly string[] = NEVER;
 
@@ -256,7 +280,7 @@ export interface ScoreInput {
   filesScanned: number;
   integrityOk: boolean | null;
   prevFindings?: Finding[]; // para o diff entre versões
-  prevMeta?: { scripts?: Record<string, string> };
+  prevMeta?: { scripts?: Record<string, string>; remoteDeps?: RemoteDep[] };
   lockIntegrity?: string; // integridade registrada no lockfile
   lockResolved?: string; // URL do tarball registrada no lockfile
   metadataOnly?: boolean;
@@ -415,6 +439,12 @@ export function buildReport(i: ScoreInput): Report {
     scriptExfil = EXFIL_ENDPOINT.test(body) && !(prevBody && EXFIL_ENDPOINT.test(prevBody));
   }
 
+  for (const [kind, id] of [["url", "url-dependency"], ["git", "git-dependency"]] as const) {
+    const known = new Set(i.prevMeta?.remoteDeps?.map((d) => d.origin));
+    const added = new Map((i.meta.remoteDeps ?? []).filter((d) => d.kind === kind && !known.has(d.origin)).map((d) => [d.name, `${d.name} (${d.url.slice(0, 100)})`]));
+    if (added.size) add(id, [...added.values()].slice(0, 3).join(", ") + (added.size > 3 ? t(` e mais ${added.size - 3}`, ` and ${added.size - 3} more`) : ""));
+  }
+
   // O marcador é publicado pela conta do npm: "nunca tinha publicado" é verdade, mas só confunde.
   if (i.meta.placeholder) add("removed-package");
   else s.push(...publishSignals(i.packument, i.version, i.meta));
@@ -444,6 +474,9 @@ export function buildReport(i: ScoreInput): Report {
   const shadowed = cur.filter((x) => x.rule === "bin-shadow" && !prev?.some((p) => p.rule === x.rule && p.detail === x.detail)).map((x) => x.detail);
   if (shadowed.length) add("bin-shadow", shadowed.join(", "));
 
+  const disguised = cur.filter((x) => x.rule === "disguised-binary" && !x.testOnly && !same(x)).map((x) => x.file);
+  if (disguised.length) add("disguised-binary", `${disguised.slice(0, 3).join(", ")}${disguised.length > 3 ? "…" : ""}`);
+
   // Arquivo grande demais para analisar: no diff, pontua se for novo OU se o conteúdo mudou (hash diferente);
   // senão um ataque escondido num arquivo grande que o pacote já publicava passaria sem alerta.
   const skippedNew = cur.filter((x) => x.rule === "skipped-file" && !same(x));
@@ -453,13 +486,14 @@ export function buildReport(i: ScoreInput): Report {
   }
 
   if (fresh((f) => together(f, "env-bulk", ["network"]))) add("env-exfil");
+  if (fresh((f) => together(f, "machine-id", ["network"]))) add("machine-id");
   if (fresh((f) => together(f, "clipboard", ["crypto-address"]))) add("clipboard-hijack");
   if (fresh((f) => together(f, "npm-publish", ["maintainer-enum", "install-hook-inject"]))) add("worm-publish");
   if (fresh(rule("github-backdoor"))) add("github-backdoor");
   if (scriptExfil || fresh(rule("exfil-endpoint"))) add("exfil-endpoint");
   if (fresh(rule("hidden-code"))) add("hidden-code");
   if (fresh(rule("invisible-code"))) add("invisible-code");
-  for (const r of ["disguised-url", "drop-and-run", "eval-require"] as const) if (fresh(rule(r))) add(r);
+  for (const r of ["disguised-url", "drop-and-run", "cover-tracks", "eval-require"] as const) if (fresh(rule(r))) add(r);
   // Ferramentas como o dotenvx integram o Gitleaks; o Shai-Hulud rodava o TruffleHog e mandava o resultado pela rede.
   if (fresh((f) => together(f, "secret-scanner", ["network"]))) add("secret-scanner");
   const chains = mixedChains(cur);

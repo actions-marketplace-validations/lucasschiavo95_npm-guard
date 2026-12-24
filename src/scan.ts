@@ -1,7 +1,9 @@
 import { establishedReference, fetchPackument, NotOnNpm, fetchWeeklyDownloads, parseSpec, previousVersion, type Packument } from "./registry.js";
 import { createHash } from "node:crypto";
-import { binOnlyFiles, testOnlyFiles, downloadTarball, JS_FILE, reachableFrom, readPackageJson, readTarball, selectCode, verifyIntegrity } from "./tarball.js";
+import { binOnlyFiles, testOnlyFiles, downloadTarball, JS_FILE, packageDirs, reachableFrom, readPackageJson, readTarball, selectCode, verifyIntegrity } from "./tarball.js";
 import { installPlan } from "./install.js";
+import { disguisedBinaries } from "./native-file.js";
+import { remoteDeps, type RemoteDep } from "./remote-deps.js";
 import { analyzeAll } from "./analyzer.js";
 import { buildReport } from "./score.js";
 import type { Finding, Report } from "./types.js";
@@ -10,7 +12,7 @@ import { t } from "./i18n.js";
 /** Script de shell executado na instalação: baixar e executar, decodificar base64, shell reverso. */
 const SHELL_DANGEROUS = /(\bcurl\b|\bwget\b|\/dev\/tcp|base64\s+(-d|--decode)|\bnc\s+-|powershell|\|\s*(sh|bash)\b|\beval\b|\b(npx|bunx)\s|\b(pnpm|yarn)\s+dlx\b|\bnpm\s+(exec|x|i|install|add)\b)/i;
 
-const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+const sha256 = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
 
 /** `.sh`/`.bash`, ou shebang de shell (`#!/bin/sh`, `#!/usr/bin/env bash`…), em texto sem bytes de controle. */
 function isShellScript(path: string, content: string): boolean {
@@ -43,8 +45,10 @@ async function scanVersion(p: Packument, version: string) {
   const meta = p.versions[version];
   if (!meta) throw new NotOnNpm(t(`Versão ${version} não encontrada em ${p.name}`, `Version ${version} not found in ${p.name}`));
   const buf = await downloadTarball(meta.dist.tarball);
-  const { scripts, ...rest } = analyzePackage(p.name, meta.scripts, readTarball(buf));
-  return { ...rest, meta: { ...meta, scripts: { ...meta.scripts, ...scripts } }, integrityOk: verifyIntegrity(buf, meta.dist.integrity) };
+  const { scripts, remoteDeps: own, ...rest } = analyzePackage(p.name, meta.scripts, readTarball(buf));
+  // O npm lê as dependências do registry; outros gerenciadores e as embutidas, do tarball: valem as duas listas.
+  const remote = [...meta.remoteDeps ?? [], ...own];
+  return { ...rest, meta: { ...meta, scripts: { ...meta.scripts, ...scripts }, remoteDeps: remote }, integrityOk: verifyIntegrity(buf, meta.dist.integrity) };
 }
 
 /** O que os arquivos de um pacote fazem, sem rede: `all` é o conteúdo do tarball, `registryScripts` os scripts que o registry publica. */
@@ -74,6 +78,7 @@ export function analyzePackage(name: string, registryScripts: Record<string, str
     // O próprio arquivo que a instalação executa é grande demais para ler (o bundle.js do Shai-Hulud).
     if (installFiles.has(k.path)) findings.push({ rule: "opaque-install-file", file: k.path, hash: k.hash, detail: t("grande demais para analisar", "too large to analyze") });
   }
+  for (const path of disguisedBinaries(all)) findings.push({ rule: "disguised-binary", file: path, hash: sha256(all.get(path)!) });
   const binOnly = binOnlyFiles(all, installFiles);
   for (const f of findings) if (f.file && binOnly.has(f.file)) f.binOnly = true;
   const testOnly = testOnlyFiles(all, installFiles);
@@ -86,7 +91,8 @@ export function analyzePackage(name: string, registryScripts: Record<string, str
   for (const cmd of shadowedCommands(name, readPackageJson(all)?.bin)) findings.push({ rule: "bin-shadow", file: "package.json", detail: cmd });
   const does = (rules: readonly string[]) => findings.some((f) => f.file !== undefined && atInstall.has(f.file) && rules.includes(f.rule));
   const installSteals = does(SECRET_RULES) && does(NETWORK_RULES);
-  return { scripts, files, findings, installSteals };
+  const remote = packageDirs(all).flatMap((dir) => remoteDeps(readPackageJson(all, dir)));
+  return { scripts, files, findings, installSteals, remoteDeps: remote };
 }
 
 export interface ScanOptions {
@@ -126,7 +132,7 @@ export async function scanPackage(spec: string, opts: ScanOptions = {}): Promise
   const [current, weeklyDownloads] = await Promise.all([scanVersion(packument, version), fetchWeeklyDownloads(name)]);
 
   let prevFindings: Finding[] | undefined;
-  let prevMeta: { scripts?: Record<string, string> } | undefined;
+  let prevMeta: { scripts?: Record<string, string>; remoteDeps?: RemoteDep[] } | undefined;
   let comparedWith: string | undefined;
   let stoleBefore = false;
   let prev = opts.diffAgainst ?? (opts.diff ? previousVersion(packument, version) : null);
@@ -134,7 +140,7 @@ export async function scanPackage(spec: string, opts: ScanOptions = {}): Promise
   if (prev && packument.versions[prev]) {
     const before = await scanVersion(packument, prev);
     prevFindings = before.findings;
-    prevMeta = { scripts: before.meta.scripts };
+    prevMeta = { scripts: before.meta.scripts, remoteDeps: before.meta.remoteDeps };
     comparedWith = prev;
     stoleBefore = before.installSteals;
   }

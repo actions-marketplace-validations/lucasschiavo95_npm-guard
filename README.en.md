@@ -86,7 +86,7 @@ The attack samples come from [Datadog's public dataset](https://github.com/DataD
 
 - 🔍 **Static analysis via AST** (acorn): `child_process`, network, `eval`, reading all of `process.env`, sensitive paths (`.ssh`, `.npmrc`, `.aws`), passwords, cookies and cards saved in the browser (and the key that decrypts them: Keychain, DPAPI), crypto wallet data, persistence (cron, LaunchAgents, systemd, Run key; `.bashrc` when it shows up in a new version), clipboard reads next to a wallet address, self-spreading malware (publishes to npm and looks up the maintainer's packages or injects an install script, like Shai-Hulud), a GitHub runner registered by the package, base64 + execution, obfuscation.
 - 🔀 **Version diff**: the strongest signal against supply-chain attacks is a package that **starts doing something new** in an update. npm-guard compares each version with the previous one: running processes, using the network, reading credentials or calling a domain the previous version did not call.
-- 📦 **Whole project at once**: reads `package-lock.json` (v1 to v4, npm 12's), `pnpm-lock.yaml` (v5, v6 and v9, including the multi-document files of pnpm 10+), `yarn.lock` (yarn 1 and yarn 2+) and `bun.lock` (Bun 1.2+), analyzes everything in parallel and shows only what deserves attention.
+- 📦 **Whole project at once**: reads `package-lock.json` (v1 to v4, npm 12's), `pnpm-lock.yaml` (v5, v6, v9 and the v13 that pnpm 12 can already write, including multi-document files), `yarn.lock` (yarn 1 and yarn 2+) and `bun.lock` (Bun 1.2+), analyzes everything in parallel and shows only what deserves attention.
 - ⚡ **Local cache**: the second run takes a fraction of a second.
 - ✅ **Exact-version allowlist**: review once, approve. Bump the version and the alert comes back.
 - 🧭 **`baseline`**: accepts the current state of the project in one go (except packages with strong signals). From then on, only **changes** raise alerts.
@@ -184,17 +184,32 @@ npm-guard check some-package --diff # compare with the previous version
 
 `check` looks only at the package you ask for, not at the dependencies it brings.
 
-### Before installing a new dependency
+### Installing a new dependency safely
 
-An attack can be in a dependency of the dependency, as with axios in 2026. To analyze everything the install would bring, without installing or running anything:
+An attack can be in a dependency of the dependency, as with axios in 2026. `install` analyzes the package **and everything it brings in**, and only then installs it:
 
 ```bash
-npm install some-package --package-lock-only --ignore-scripts   # only updates package.json and the lockfile
-npm-guard scan                                                  # analyzes the package and everything it brings
-npm ci                                                          # if all is well, install
+npm-guard install some-package
+npm-guard install -D vitest@4 prettier   # as a devDependency, several at once
 ```
 
-Changed your mind? `git checkout package.json package-lock.json`. With pnpm, the first command is `pnpm add some-package --lockfile-only`; with Bun, `bun add some-package --lockfile-only`.
+It uses the project's package manager (npm, pnpm, yarn 2+ or bun). First it updates only the lockfile, without running any package code. After the analysis:
+
+- **low risk:** installs;
+- **medium risk**, or a private package that cannot be compared with npm's: asks first; outside a terminal, does not install;
+- **high risk**, or a package from outside npm: does not install. If you reviewed it and trust it, approve it with `npm-guard allow` and run again.
+
+When it does not install, `package.json` and the lockfile go back to what they were.
+
+| Option | What it does |
+|---|---|
+| `-D`, `-E` | As in npm: `devDependency` and exact version |
+| `--dry-run` | Only analyzes, without installing or changing the project |
+| `--ignore-scripts` | Installs without running the packages' install scripts |
+| `-y`, `--yes` | Accepts medium risk without asking (high risk is never accepted) |
+| `--min-age <days>`, `--no-osv` | As in `scan` |
+
+Yarn 1 cannot update the lockfile without installing: there, use `check`.
 
 ## GitHub Action
 
@@ -227,7 +242,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: lucasschiavo95/npm-guard@v0.5.37
+      - uses: lucasschiavo95/npm-guard@v0.5.39
         with:
           fail-on: high # or "medium"; "none" only comments
 ```
@@ -277,7 +292,7 @@ On Renovate, `"minimumReleaseAge": "3 days"` in `renovate.json`. That way `min-a
         lockfile: [apps/web/pnpm-lock.yaml, apps/api/yarn.lock]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: lucasschiavo95/npm-guard@v0.5.37
+      - uses: lucasschiavo95/npm-guard@v0.5.39
         with:
           lockfile: ${{ matrix.lockfile }}
           fail-on: high
@@ -300,7 +315,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: lucasschiavo95/npm-guard@v0.5.37
+      - uses: lucasschiavo95/npm-guard@v0.5.39
         with:
           sarif: npm-guard.sarif
       - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
@@ -330,8 +345,10 @@ Each signal adds points, capped at 100. **LOW** is up to 24, **MEDIUM** is 25 to
 | References a data collection service (oastify, Burp Collaborator, interactsh, webhook.site, pipedream, Discord webhook, Telegram bot), in the code or in the install script | 40 |
 | Code hidden after 150+ spaces on the same line (off screen in the editor and in the diff) | 40 |
 | Run of 16+ invisible characters, hiding code inside text that looks empty (GlassWorm) | 40 |
-| Address written backwards or in rot13 | 40 |
+| Disguised address: backwards, in rot13, base64… | 40 |
+| Installs a dependency from a website, outside npm (`"x": "http://…"`) | 40 |
 | Decodes content, writes it to a file and runs that file | 40 |
+| Executable program named like a data file (`calc.dat`, `logo.png`) | 40 |
 | A new version added an install script (the previous one had none) | 30 |
 | Reads the clipboard **and** has a hardcoded wallet address, in the same file | 35 |
 | Passwords, cookies or cards saved in the browser (`Login Data`, `logins.json`, `key4.db`…) or the key that decrypts them (Keychain, DPAPI, Linux keyring) | 30 |
@@ -339,6 +356,7 @@ Each signal adds points, capped at 100. **LOW** is up to 24, **MEDIUM** is 25 to
 | Version published fewer days ago than the quarantine (`--min-age`) | 50 |
 | Version published **without the provenance badge** the previous one in the same line (or, for the first of a new major, the previous one) had | 30 |
 | Name close to a popular package | 30 |
+| Reads the user name **and** the machine name, in the same file that uses the network | 25 |
 | npm removed the original package, almost always for malware, and left an empty placeholder under the name (`0.0.1-security`) | 25 |
 | Install script (`preinstall`/`install`/`postinstall`) | 25 |
 | Reference to sensitive files (`.ssh`, `.npmrc`, `.aws`…) | 25 |
@@ -355,7 +373,9 @@ Each signal adds points, capped at 100. **LOW** is up to 24, **MEDIUM** is 25 to
 | `child_process` | 20 |
 | Install script that downloads or runs commands or packages (`curl`, `wget`, `sh`, `npx`, `git clone`, `python -c`…), directly or through another of its scripts (`npm run x`) | 20 |
 | Decodes base64 **and** executes, in the same file | 20 |
+| Deletes the file it decoded and ran | 20 |
 | `eval` / `new Function` / `new module.constructor` | 15 |
+| Installs a dependency straight from a git repository, outside npm | 15 |
 | Published by an account that never published the package before (no provenance) | 15 |
 | Version published less than 72 hours ago | 20 |
 | Package younger than 30 days | 15 |
@@ -461,7 +481,7 @@ npm-guard is a **heuristic**: a high score calls for manual review; a low score 
 - **Tested against real malware, with caveats.** It ran on 721 samples from [Datadog's public dataset](https://github.com/DataDog/malicious-software-packages-dataset) (2024 to 2026), read as text only, on an isolated machine:
   - **compromised legitimate libraries**, compared with the previous version, as in a PR: **180 of 206 HIGH** and 201 (98%) with an alert. Counting the version's age on the day after discovery (`recent-release`), **200** HIGH; with the 3-day quarantine (`min-age: 3`), **204**;
   - **packages made to attack**, scored as on the day they were found: **366 of 499 HIGH** and 481 (96%) with an alert. Counting the version's age, **421** HIGH; with the 3-day quarantine, **471**. The ones that pass almost always have no code that runs on install (they only squat the name, are spam or ship only a binary) or keep the malicious code in a dependency, which the lockfile `scan` analyzes separately;
-  - **on the newest samples the result is worse.** In 275 malicious packages from August to October 2026 (one per name, drawn at random), **116 HIGH** and 199 (72%) with an alert; counting the version's age, 144 and 232 (84%). Most of the ones that pass have no malicious code in the package itself (families with a company's name and version 100.0.0, spam with no JavaScript, only a binary), but some do: less common obfuscators and encrypted code split across several packages;
+  - **on the newest samples the result is worse.** In 275 malicious packages from August to October 2026 (one per name, drawn at random), **116 HIGH** and 199 (72%) with an alert; counting the version's age, 144 and 232 (84%). In another 256 from the same period, which the project had never seen, it was worse still: **113 HIGH** and 133 (52%) with an alert, not counting age. Most of the ones that pass have no malicious code in the package itself (families with a company's name and version 100.0.0, spam with no JavaScript, only a binary), but some do: less common obfuscators and encrypted code split across several packages;
   - **a backdoor added to a library that already used the network is only caught if the address is written in the call.** `xrpl` and `@solana/web3.js` started sending private keys to a new domain with a `fetch("https://…")`, and `new-endpoint` flags it (MEDIUM; HIGH counting the version's age). An address built at run time, or a domain the library already called, gets through;
   - the dataset was built mostly with GuardDog, another detection tool, so the numbers may favor tools that look for similar patterns. The 9 attack reproductions in the automated tests are rebuilt from public reports.
 - **Tested in a real Action**, in a test repository on GitHub, with real PRs: a common dependency, a dependency with an install script (fails, then gets approved in `.npm-guard.json`), a Dependabot PR, a monorepo with pnpm and yarn in subfolders (one job per lockfile), a tampered lockfile (`resolved` and integrity swapped: HIGH 100, fails the job and shows up in Code scanning) and a PR with 1,295 new dependencies. The problems found there (a lockfile source swap that skipped analysis, an alert that did not show up in Code scanning, one lockfile's comment overwritten by another's, and the cache not being saved on a failing PR) were fixed.
@@ -486,6 +506,7 @@ src/
   cli.ts            commands and flags (commander)
   scan.ts           one package: metadata → tarball → analysis → score
   install.ts        what installing runs: scripts, binding.gyp, bundled dependencies
+  safe-install.ts   the install command: updates only the lockfile, analyzes, then installs
   scan-lock.ts      whole lockfile: parallelism, cache, diff, allowlist, baseline
   lockfile.ts       package-lock.json, pnpm-lock.yaml, yarn.lock and bun.lock reader
   lock-format.ts    strict reader for the pnpm-lock.yaml and yarn.lock format
@@ -493,6 +514,10 @@ src/
   tarball.ts        download, hash check and a minimal tar/gzip reader
   analyzer.ts       AST detection rules
   resolve.ts        what a name or string is worth: constants, pieces, encodings and aliases of require/fetch/process
+  remote-deps.ts    dependencies that come from a website or git, outside npm
+  native-file.ts    executable program named like a data file
+  osv.ts            lookup in the known-malware database
+  pr-config.ts      what the PR changes in the install outside the lockfile
   typosquat.ts      edit distance with transpositions against popular names
   popular.ts        the 5,000 most downloaded packages (generated by scripts/update-popular.mjs)
   score.ts          weights and risk level
