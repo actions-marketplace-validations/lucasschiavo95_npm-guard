@@ -53,6 +53,10 @@ export const log = (line = "") => console.log(terminalSafe(line));
 /** Cor de cada nível no terminal. */
 const levelColor = (l: Level) => (l === "ALTO" ? c.red : l === "MÉDIO" ? c.yellow : c.green);
 
+/** Por que os pontos de comportamento estão pela metade (ver `settle` em score.ts). */
+const settledNote = (days: number) => t(`Pacote estabelecido e versão no ar há ${days} dias: comportamentos comuns em ferramentas valem metade`,
+  `Established package and version live for ${days} days: behaviors common in tools count half`);
+
 export function printReport(r: Report, verbose: boolean): void {
   const color = levelColor(r.level);
   log(`\n${c.bold(one(`${r.name}@${r.version}`))}  →  ${t("risco", "risk")} ${color(`${L(r.level)} (${r.score}/100)`)}`);
@@ -64,6 +68,7 @@ export function printReport(r: Report, verbose: boolean): void {
       : "";
   log(c.dim(`${r.filesScanned} ${t("arquivos JS analisados", "JS files analyzed")}${compared}\n`));
 
+  if (r.settledDays) log(c.dim(`  ${settledNote(r.settledDays)}\n`));
   if (!r.signals.length) log(c.green(t("  Nenhum sinal suspeito encontrado.", "  No suspicious signals found.")));
   for (const s of r.signals) log(`  ${color("•")} ${one(s.reason)} ${c.dim(`(+${s.points})`)}`);
 
@@ -93,7 +98,7 @@ const nothingAnalyzed = (r: ScanResult) => !r.baseMode && r.entries.length === 0
 export function printScan(r: ScanResult, minLevel: number): void {
   const { errors, cached, allowed, metaOnly, shown, injected } = summarize(r, minLevel);
 
-  log(`\n${c.bold("npm-guard scan")}  ${c.dim(r.lockfile)}`);
+  log(`\n${c.bold("npm-guard scan")}  ${c.dim((r.lockfiles ?? [r.lockfile]).join(" + "))}`);
   const parts = r.baseMode
     ? [t(`${changedCount(r)} novo(s) ou alterado(s) de ${r.totalInLock}`, `${changedCount(r)} new or changed of ${r.totalInLock}`), t(`${cached} do cache`, `${cached} from cache`)]
     : [t(`${r.entries.length} pacotes`, `${r.entries.length} packages`), t(`${cached} do cache`, `${cached} from cache`)];
@@ -134,6 +139,7 @@ export function printScan(r: ScanResult, minLevel: number): void {
     for (const s of rep.signals.slice(0, LIMITS.reasons)) log(`        • ${one(s.reason)}`);
     const more = rep.signals.length - LIMITS.reasons;
     if (more > 0) log(c.dim(t(`        … e mais ${more} sinal(is)`, `        … and ${more} more signal(s)`)));
+    if (rep.settledDays) log(c.dim(`        ${settledNote(rep.settledDays)}`));
     log(c.dim(`        ${t("aprovar depois de revisar", "approve after reviewing")}: ${one(allowCommand(r.lockfile, `${rep.name}@${rep.version}`))}\n`));
   }
 
@@ -190,6 +196,7 @@ export function renderMarkdown(r: ScanResult, minLevel: number): string {
           `Analyzed **${changedCount(r)}** ${changedCount(r) === 1 ? "dependency" : "dependencies"} added or changed by this PR (out of ${r.totalInLock} in the lockfile).`)
       : t(`Analisei **${r.entries.length}** dependência(s).`, `Analyzed **${r.entries.length}** ${r.entries.length === 1 ? "dependency" : "dependencies"}.`),
   );
+  if (r.lockfiles) out.push(`Lockfiles: ${r.lockfiles.map((f) => code(relLock(f))).join(" + ")}.`);
   if (allowed) out.push(t(`${allowed} já aprovada(s) em \`.npm-guard.json\`.`, `${allowed} already approved in \`.npm-guard.json\`.`));
   out.push("");
 
@@ -215,7 +222,8 @@ export function renderMarkdown(r: ScanResult, minLevel: number): string {
       const change = e.status === "novo" ? (rep.establishedRef ? t(`nova (comparada com a ${esc(rep.comparedWith!)})`, `new (compared with ${esc(rep.comparedWith!)})`) : t("nova", "new")) : e.status === "atualizado" ? t(`atualizada de ${esc(e.prevVersion ?? "?")}`, `updated from ${esc(e.prevVersion ?? "?")}`) : e.status === "origem-alterada" ? t("origem alterada no lockfile", "lockfile source changed") : e.status === "igual" ? t("já estava no lockfile", "already in the lockfile") : "—";
       const reasons = rep.signals.slice(0, LIMITS.reasons).map((s) => esc(s.reason)).join("<br>") || "—";
       const more = rep.signals.length > LIMITS.reasons ? t(`<br>… e mais ${rep.signals.length - LIMITS.reasons}`, `<br>… and ${rep.signals.length - LIMITS.reasons} more`) : "";
-      const row = `| ${ICON[rep.level]} ${L(rep.level)} ${rep.score} | ${code(`${rep.name}@${rep.version}`)}${e.dep.dev ? " (dev)" : ""} | ${change} | ${reasons}${more} |`;
+      const settled = rep.settledDays ? `<br><sub>${settledNote(rep.settledDays)}</sub>` : "";
+      const row = `| ${ICON[rep.level]} ${L(rep.level)} ${rep.score} | ${code(`${rep.name}@${rep.version}`)}${e.dep.dev ? " (dev)" : ""} | ${change} | ${reasons}${more}${settled} |`;
       if (size + row.length > LIMITS.markdownChars) break;
       out.push(row);
       size += row.length + 1;

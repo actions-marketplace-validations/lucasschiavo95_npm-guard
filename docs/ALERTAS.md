@@ -9,6 +9,7 @@ Os exemplos de código são ilustrativos e inertos: mostram o padrão que o anal
 **Antes de tudo:**
 - **Um alerta pede revisão, não prova que o pacote é malicioso.** Ferramentas de build, CLIs e bibliotecas nativas fazem coisas parecidas com as de um ataque.
 - **O que mais pesa é a mudança.** Num PR, ou quando há versão anterior para comparar, o npm-guard só pontua o que é **novo**. Um `esbuild` que sempre executou processos não alerta a cada atualização; um pacote de formatação de datas que passa a executar, sim.
+- **O tempo no ar conta.** Numa dependência nova de um pacote estabelecido, numa versão publicada há mais de 30 dias, `child_process`, `network`, `eval`, `code-load`, `sensitive-path`, `env-exfil`, `decode-spawn`, `too-deep` e os `new-…` de processos, rede e arquivos sensíveis valem metade. O relatório avisa quando isso acontece.
 - **Para revisar**, veja o código em `https://www.npmjs.com/package/<nome>?activeTab=code` e compare as versões. O arquivo e a linha de cada achado aparecem na saída do terminal e no `--json`.
 - **Depois de revisar**, aprove com `npm-guard allow pacote@versão` e faça commit do `.npm-guard.json`. A aprovação vale só para aquela versão.
 
@@ -51,7 +52,7 @@ Sinais de que o que vai ser instalado **não é** o que foi publicado. A allowli
 ### `lock-mismatch`
 **50 pontos.** O hash (`integrity`) gravado no lockfile é diferente do publicado no registry para essa versão.
 
-- **Exemplo:** um PR troca o `integrity` de `lodash@4.17.21` no `package-lock.json` pelo hash de outro tarball.
+- **Exemplo:** um PR troca o `integrity` de `lodash@4.17.21` no `package-lock.json` pelo hash de outro tarball, acrescenta um segundo hash ao lado do certo (o npm aceita qualquer um dos dois) ou põe mais uma cópia da mesma versão, aninhada, com outro tarball.
 - **Legítimo quando:** quase nunca. Pode aparecer se o pacote foi despublicado e republicado. Com um mirror (Artifactory, Nexus…), também aparece quando um pacote **privado** tem o mesmo nome e versão de um pacote público do npm: confira se ninguém registrou o nome no npm para enganar o instalador (_dependency confusion_).
 - **O que fazer:** apague o trecho do lockfile e gere de novo (`npm install`). Num PR de outra pessoa, desconfie.
 
@@ -114,6 +115,13 @@ Sinais fracos sozinhos, que somam com os outros.
 
 - **Legítimo quando:** forks e adaptadores com nomes parecidos. Pacotes antigos ou muito baixados não recebem este sinal.
 - **O que fazer:** confira se você quis mesmo instalar este pacote, e não o popular. Este sinal não é aceito pelo `baseline`.
+
+### `removed-package`
+**25 pontos.** O npm removeu o pacote original e publicou no lugar um marcador vazio (`0.0.1-security`, "security holding package"). É o que ele faz com pacotes maliciosos.
+
+- **Exemplo:** `lodahs` e `crossenv`, que imitavam `lodash` e `cross-env`.
+- **Legítimo quando:** o marcador em si é inofensivo, mas quase nunca é o que se queria instalar. Nomes que o npm só reserva e os de módulos do Node (`fs`, `http`) não recebem este sinal.
+- **O que fazer:** confira o nome e troque pelo pacote certo. Se uma versão anterior deste pacote já foi instalada, trate como incidente. Este sinal não é aceito pelo `baseline`.
 
 ### `low-downloads`
 **10 pontos.** Menos de 500 downloads por semana.

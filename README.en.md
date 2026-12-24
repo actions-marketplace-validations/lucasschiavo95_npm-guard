@@ -37,7 +37,7 @@ npm-guard looks at what a package **does**: it downloads the published code, rea
 
 ### On a pull request
 
-When a PR changes the lockfile (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock` or `bun.lock`), the Action analyzes **only the new or updated dependencies** and comments the result:
+When a PR changes the lockfile (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock` or `bun.lock`), the Action analyzes **only the new or updated dependencies** and comments the result:
 
 > ### 🛡️ npm-guard
 >
@@ -77,8 +77,8 @@ HIGH   100  widget@1.0.1  [updated from 1.0.0]
 |---|---|
 | Legitimate libraries compromised in real attacks, compared with the previous version | **201 of 206** with an alert, 180 HIGH |
 | Real packages made to attack | **481 of 499** with an alert, 366 HIGH |
-| False alarms: same-major updates of legitimate packages | **0 HIGH** and 3 MEDIUM out of 481 |
-| False alarms: major updates of legitimate packages | 13 HIGH and 15 MEDIUM out of 452 |
+| False alarms: same-major updates of legitimate packages | **0 HIGH** and 2 MEDIUM out of 481 |
+| False alarms: major updates of legitimate packages | 13 HIGH and 14 MEDIUM out of 452 |
 
 The attack samples come from [Datadog's public dataset](https://github.com/DataDog/malicious-software-packages-dataset), read as text only. The legitimate ones are the 500 most downloaded npm packages plus 63 tools. How it was measured, and what the numbers do **not** prove: [Limitations](#limitations-read-before-trusting-it).
 
@@ -94,7 +94,7 @@ The attack samples come from [Datadog's public dataset](https://github.com/DataD
 - 🪪 **Who published it**: flags a version published **without the provenance badge** earlier versions had (a typical sign of a stolen account, as in the 2026 axios attack) or by an account that **never published** the package before.
 - ☠️ **Known malware**: queries the OpenSSF malicious packages database through [OSV](https://osv.dev) with **every** dependency in the lockfile, not only the ones the PR changed. A version found to be malicious after it entered the project alerts on the next PR, and the allowlist does not silence it.
 - ⏳ **Quarantine for freshly published versions**: almost all malware is removed from npm within hours or a few days. Versions up to 72 hours old add points to the other signals, and with `min-age: 3` no version younger than 3 days gets in without review.
-- 🔤 **Typosquatting**: compares every new name with the **5,000 most downloaded** npm packages (`lodahs`, `crossenv`, `@type/node`).
+- 🔤 **Typosquatting**: compares every new name with the **5,000 most downloaded** npm packages (`lodahs`, `crossenv`, `@type/node`). It also warns when npm has already removed the package and left only a placeholder under the name.
 - 🌎 **Output in English or Portuguese**, following your system language (or `--lang`).
 - 🚨 **SARIF**: alerts can go to GitHub's Security tab, pointing at the line in the lockfile.
 - 🤖 **GitHub Action** that comments on the PR and can fail the job.
@@ -131,7 +131,7 @@ Without `npm link`, run it directly: `node dist/cli.js check express`.
 
 ### Whole project
 
-Inside a project that has a `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock` or `bun.lock` (the first one found, in that order; or pass the path: `npm-guard scan pnpm-lock.yaml`):
+Inside a project that has a `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock` or `bun.lock` (if there is more than one, they are all analyzed together; or pass the path of a file or a folder: `npm-guard scan apps/web`):
 
 ```bash
 npm-guard scan
@@ -142,7 +142,7 @@ npm-guard scan
 | `--all` | Show every package, including low risk |
 | `--min <level>` | Minimum level shown: `low`, `medium` (default) or `high` |
 | `--prod` | Ignore `devDependencies` |
-| `--base <lockfile>` | Analyze only what is new or changed compared to another lockfile |
+| `--base <lockfile>` | Analyze only what is new or changed compared to another lockfile (or the ones in a folder) |
 | `--no-osv` | Does not query OSV's known-malware database |
 | `--min-age <days>` | Quarantine: a version published fewer days ago than this is **HIGH** risk (e.g. `3`) |
 | `--fail-on <level>` | Exit code 1 if an **unapproved** package has risk >= `medium` or `high` (or, with `--base`, one that started coming from outside the registry); 2 if some package could not be analyzed |
@@ -182,6 +182,20 @@ npm-guard check axios@1.7.0 -v      # -v shows file:line for each finding
 npm-guard check some-package --diff # compare with the previous version
 ```
 
+`check` looks only at the package you ask for, not at the dependencies it brings.
+
+### Before installing a new dependency
+
+An attack can be in a dependency of the dependency, as with axios in 2026. To analyze everything the install would bring, without installing or running anything:
+
+```bash
+npm install some-package --package-lock-only --ignore-scripts   # only updates package.json and the lockfile
+npm-guard scan                                                  # analyzes the package and everything it brings
+npm ci                                                          # if all is well, install
+```
+
+Changed your mind? `git checkout package.json package-lock.json`. With pnpm, the first command is `pnpm add some-package --lockfile-only`; with Bun, `bun add some-package --lockfile-only`.
+
 ## GitHub Action
 
 Create `.github/workflows/npm-guard.yml` in your project:
@@ -193,9 +207,11 @@ on:
   pull_request:
     paths:
       - package-lock.json
+      - npm-shrinkwrap.json
       - pnpm-lock.yaml
       - yarn.lock
       - bun.lock
+      - .npmrc
 
 permissions:
   contents: read
@@ -206,14 +222,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: lucasschiavo95/npm-guard@v0.5.33
+      - uses: lucasschiavo95/npm-guard@v0.5.35
         with:
           fail-on: high # or "medium"; "none" only comments
 ```
 
 | Input | Default | What it does |
 |---|---|---|
-| `lockfile` | whichever exists at the root | Path to `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock` or `bun.lock`, relative to the repository root |
+| `lockfile` | all of them at the root | Path to `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock` or `bun.lock`, relative to the repository root |
 | `fail-on` | `none` | Fails the job if an unapproved dependency has risk >= `medium` or `high` |
 | `min-level` | `medium` | Minimum level shown in the report (`low`, `medium` or `high`) |
 | `osv` | `true` | Queries OSV's known-malware database (sends the name and version of npm registry dependencies; mirror ones are not sent) |
@@ -254,7 +270,7 @@ On Renovate, `"minimumReleaseAge": "3 days"` in `renovate.json`. That way `min-a
         lockfile: [apps/web/pnpm-lock.yaml, apps/api/yarn.lock]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: lucasschiavo95/npm-guard@v0.5.33
+      - uses: lucasschiavo95/npm-guard@v0.5.35
         with:
           lockfile: ${{ matrix.lockfile }}
           fail-on: high
@@ -277,7 +293,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: lucasschiavo95/npm-guard@v0.5.33
+      - uses: lucasschiavo95/npm-guard@v0.5.35
         with:
           sarif: npm-guard.sarif
       - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
@@ -314,6 +330,7 @@ Each signal adds points, capped at 100. **LOW** is up to 24, **MEDIUM** is 25 to
 | Version published fewer days ago than the quarantine (`--min-age`) | 50 |
 | Version published **without the provenance badge** the previous one in the same line (or, for the first of a new major, the previous one) had | 30 |
 | Name close to a popular package | 30 |
+| npm removed the original package, almost always for malware, and left an empty placeholder under the name (`0.0.1-security`) | 25 |
 | Install script (`preinstall`/`install`/`postinstall`) | 25 |
 | Reference to sensitive files (`.ssh`, `.npmrc`, `.aws`…) | 25 |
 | Persistence: cron, `schtasks`, LaunchAgents, systemd, Windows Run key (`.bashrc`/`.zshrc` only count when they show up in a new version) | 25 |
@@ -345,6 +362,8 @@ Each signal adds points, capped at 100. **LOW** is up to 24, **MEDIUM** is 25 to
 
 **A new dependency on an established package** (more than 100 thousand weekly downloads and over a year old when the version came out) is compared with a version of the same package published **at least 14 days earlier**, preferably from the same major. So adding `vite` or `next` to a project no longer scores HIGH for what those tools have always done, but a compromised version, with a new install script or code that started stealing tokens, still does. The 14 days ensure a malicious version never serves as the reference for another one from the same batch (nx published several within hours), and the PR comment shows which version it compared with. Freshly created packages, rarely downloaded ones and those whose lockfile source changed are still analyzed in full.
 
+In that case, if the version has been **live for more than 30 days**, behaviors that legitimate tools also start having (network, `child_process`, `eval`, reading `.npmrc`) count **half**: of the 1,416 compromised versions in Datadog's dataset with a known date, 1,412 were discovered within a day, and only one took more than 14. What almost only an attack does (a new install script, a new domain, hidden code, passwords, wallets) still counts in full. An **update** in a PR gets no such discount.
+
 No single signal proves anything: the goal is to combine several and **point out where it is worth looking**. References to `.env` are deliberately not flagged, because `dotenv`, `vite` and `next` use them legitimately.
 
 ## npm-guard's own security
@@ -373,7 +392,7 @@ npm test          # builds and runs the tests
 npm run coverage  # the same, measuring coverage (Node 22.8+); CI requires 90% of lines
 ```
 
-It uses Node's built-in test runner, with **no extra dependencies**, and runs **offline**: an in-memory fake registry serves the test packages. There are over 500 tests, covering:
+It uses Node's built-in test runner, with **no extra dependencies**, and runs **offline**: an in-memory fake registry serves the test packages. There are over 600 tests, covering:
 
 - **Real attacks**: 9 reproductions of 7 known incidents (Shai-Hulud in three variants), run through the same flow as a PR (lockfile before and after the attack). All of them come out **HIGH**:
 
@@ -392,7 +411,7 @@ It uses Node's built-in test runner, with **no extra dependencies**, and runs **
 - **Analyzer**: fixtures with attack patterns described in public incident reports (reading `~/.npmrc` and `~/.ssh`, `process.env` sent in a request, base64 + `eval`, obfuscation, `curl | sh`) and benign fixtures, to make sure they raise no alarm.
 - **Tarballs built to deceive**: the tar reader follows the rules of the tar npm uses to install (file types, zero blocks, base-256 sizes, PAX headers, bad checksums); code in a file without a `.js` extension loaded through `main`, `bin`, `exports` or `require` is analyzed.
 - **Disguised names**: `require` with the module name in a constant, in pieces (`join`, `reverse`, `concat`, `replace`), in base64, hex or character codes, through `Module._load` or a renamed `createRequire`; `fetch` and `process` under another name; paths like `~/.npmrc` built bit by bit; code in invisible characters.
-- **A lockfile that lies**: a dependency marked by hand as bundled (`inBundle`) or as a per-platform binary (`os`/`cpu`), which npm installs all the same, is analyzed.
+- **A lockfile that lies**: a dependency marked by hand as bundled (`inBundle`) or as a per-platform binary (`os`/`cpu`), which npm installs all the same, is analyzed. So are a second copy of the same version with another tarball, an `integrity` with two hashes, an `npm-shrinkwrap.json` (which npm uses instead of `package-lock.json`) and a clean lockfile from another package manager added as a decoy.
 - **Hidden install scripts**: a script that only exists in the `package.json` inside the tarball, a `binding.gyp` that runs commands (npm runs `node-gyp` on its own) and scripts of bundled dependencies (`bundleDependencies`).
 - **Unreadable files**: code hidden after thousands of nested parentheses (which overflows the parser's stack) or written in syntax the parser does not read (Flow, JSX) is still analyzed, as text.
 - **Data theft and self-spreading malware**: browser passwords, crypto wallets, clipboard address swaps, persistence, npm publishing and GitHub runners, each rule with cases that must alert and legitimate cases measured in real projects (axios, @sentry/node, dotenvx, nx, webpack, @octokit, puppeteer, playwright).
@@ -413,10 +432,10 @@ npm-guard is a **heuristic**: a high score calls for manual review; a low score 
 
 - **False positives on the first scan.** With no previous version in the lockfile, an established package is compared with one of its versions from at least 14 days earlier (see [How it works](#how-it-works)); the others are analyzed in full, and rarely downloaded or freshly created build tools show up as risky. Run `npm-guard baseline` after reviewing: from then on only what **changes** alerts again.
 - **False alarms measured on legitimate packages.** A workflow analyzes 563 pinned versions (the 500 most downloaded npm packages plus 63 large, native or command-line tools) in the three PR scenarios, and fails if any case goes up a level (`scripts/benignos.mjs`, baseline in `bench/benignos.json`):
-  - **update within the major**, the typical Dependabot PR: **no HIGH** and 3 MEDIUM out of 481;
-  - **major update**: 13 HIGH (2.9%) and 15 MEDIUM out of 452, almost always a new install script, or network and sensitive-file reads the new version started having (pnpm 11 → 12, vite 7 → 8, @sentry/cli 3 → 4);
-  - **new dependency**: 3 HIGH (0.5%) and 6 MEDIUM out of 562. Before the comparison with an established version it was 32 HIGH (5.7%), almost all build tools, deploy CLIs and observability SDKs (vite, next, prisma, wrangler, dd-trace). The 3 left are packages with no reference version (`@sentry/cli`, `@smithy/core`) or rarely downloaded ones (`@apminsight/native-stats`, whose install script runs `npx`).
-- **For a new dependency on an established package, what it already did does not count.** Only what changed since a version from at least 14 days earlier scores. A popular package that was always malicious, or an attack that goes undiscovered for more than 14 days, would not alert this way. On the 219 compromised libraries in Datadog's dataset, treating **all** of them as established (the worst case), HIGH went from 207 to 212 and 3 lost their alert, because it came only from network use the package always had, not from the malicious code. With the 3-day quarantine, 217 HIGH before and after.
+  - **update within the major**, the typical Dependabot PR: **no HIGH** and 2 MEDIUM out of 481;
+  - **major update**: 13 HIGH (2.9%) and 14 MEDIUM out of 452, almost always a new install script, or network and sensitive-file reads the new version started having (pnpm 11 → 12, vite 7 → 8, @sentry/cli 3 → 4);
+  - **new dependency**: 3 HIGH (0.5%) and 5 MEDIUM out of 563. Before the comparison with an established version it was 32 HIGH (5.7%), almost all build tools, deploy CLIs and observability SDKs (vite, next, prisma, wrangler, dd-trace). The 3 left are packages with no reference version (`@sentry/cli`, `@smithy/core`) or rarely downloaded ones (`@apminsight/native-stats`, whose install script runs `npx`).
+- **For a new dependency on an established package, what it already did does not count.** Only what changed since a version from at least 14 days earlier scores. A popular package that was always malicious, or an attack that goes undiscovered for more than 14 days, would not alert this way. On the 219 compromised libraries in Datadog's dataset, treating **all** of them as established (the worst case), HIGH went from 207 to 212 and 3 lost their alert, because it came only from network use the package always had, not from the malicious code. With the 3-day quarantine, 217 HIGH before and after. The discount for versions live for more than 30 days was measured the same way, assuming each of them had survived 31 days: none changed level. The discovery date is the dataset's, which may under-represent attacks that take long to be noticed.
 - **`baseline` accepts what is already in the lockfile.** A package that is already compromised today, with no strong signal, would be accepted. That is why it leaves out packages with strong signals, versions published less than 72 hours ago and versions that lost the provenance badge.
 - **It does not tell intent apart.** It sees behavior. A compromised version of a legitimate library shows the same signals as the original; the **diff** is what helps.
 - **Provenance does not prove a version is legitimate.** Losing it on a version whose predecessors had it (`provenance-lost`) points to a stolen account, but having it clears nothing: of the 219 compromised libraries in Datadog's dataset, **20, all from 2026** (TanStack, Red Hat, OpenSearch and others), were published by the project's own GitHub Actions, with provenance, because the attack took over CI and not just a token. That is why npm-guard gives no discount to versions with provenance: we measured such a discount, and it would have taken 7 of those versions out of HIGH.

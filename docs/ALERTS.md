@@ -9,6 +9,7 @@ The code examples are illustrative and inert: they show the pattern the analyzer
 **First things first:**
 - **An alert asks for review; it does not prove the package is malicious.** Build tools, CLIs and native libraries do things that look like an attack.
 - **Change matters most.** In a PR, or whenever there is a previous version to compare with, npm-guard only scores what is **new**. An `esbuild` that has always spawned processes does not alert on every update; a date-formatting package that starts spawning does.
+- **Time live counts.** For a new dependency on an established package, at a version published more than 30 days ago, `child_process`, `network`, `eval`, `code-load`, `sensitive-path`, `env-exfil`, `decode-spawn`, `too-deep` and the `new-…` signals for processes, network and sensitive files count half. The report says so when it happens.
 - **To review**, look at the code at `https://www.npmjs.com/package/<name>?activeTab=code` and compare versions. The file and line of each finding are in the terminal output and in `--json`.
 - **After reviewing**, approve with `npm-guard allow package@version` and commit `.npm-guard.json`. The approval only covers that version.
 
@@ -51,7 +52,7 @@ Signs that what is about to be installed is **not** what was published. The allo
 ### `lock-mismatch`
 **50 points.** The hash (`integrity`) recorded in the lockfile differs from the one published in the registry for that version.
 
-- **Example:** a PR replaces the `integrity` of `lodash@4.17.21` in `package-lock.json` with the hash of another tarball.
+- **Example:** a PR replaces the `integrity` of `lodash@4.17.21` in `package-lock.json` with the hash of another tarball, adds a second hash next to the right one (npm accepts either) or adds another, nested copy of the same version with a different tarball.
 - **Legitimate when:** almost never. It may show up if the package was unpublished and republished. With a mirror (Artifactory, Nexus…), it also shows up when a **private** package has the same name and version as a public npm package: check that nobody registered the name on npm to trick the installer (_dependency confusion_).
 - **What to do:** delete that part of the lockfile and regenerate it (`npm install`). In someone else's PR, be suspicious.
 
@@ -114,6 +115,13 @@ Weak on their own; they add up with other signals.
 
 - **Legitimate when:** forks and adapters with similar names. Old or heavily downloaded packages do not get this signal.
 - **What to do:** make sure you meant this package and not the popular one. `baseline` never accepts this signal.
+
+### `removed-package`
+**25 points.** npm removed the original package and published an empty placeholder in its place (`0.0.1-security`, "security holding package"). That is what it does with malicious packages.
+
+- **Example:** `lodahs` and `crossenv`, which imitated `lodash` and `cross-env`.
+- **Legitimate when:** the placeholder itself is harmless, but it is almost never what you meant to install. Names npm merely reserves and those of Node modules (`fs`, `http`) do not get this signal.
+- **What to do:** check the name and switch to the right package. If an earlier version of this package was ever installed, treat it as an incident. `baseline` never accepts this signal.
 
 ### `low-downloads`
 **10 points.** Fewer than 500 downloads a week.

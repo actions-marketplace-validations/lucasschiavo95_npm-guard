@@ -62,6 +62,11 @@ const SIGNALS = {
     reason: (version: string, r: string) => t(`Versão ${version} passou a usar "${r}", mas só em testes, exemplos ou benchmarks publicados com o pacote, que nada do pacote carrega`,
       `Version ${version} started using "${r}", but only in tests, examples or benchmarks shipped with the package, which nothing in the package loads`),
   },
+  "removed-package": {
+    points: 25,
+    reason: () => t("O npm removeu o pacote original (quase sempre por malware) e deixou um marcador vazio com este nome: confira se o nome está certo",
+      "npm removed the original package (almost always for malware) and left an empty placeholder under this name: check that the name is right"),
+  },
   deprecated: { points: 5, reason: () => t("Versão marcada como deprecated", "Version marked as deprecated") },
   "known-malware": {
     points: 100,
@@ -224,7 +229,7 @@ export const UNALLOWABLE: ReadonlySet<string> = new Set([...TAMPER, "known-malwa
  * Sinais que o `baseline` nunca aceita automaticamente: pedem revisão humana. Versão recém-publicada e versão
  * que perdeu o provenance também: o baseline aceita o presente, e é justamente aí que um ataque recente estaria.
  */
-const NEVER: readonly SignalId[] = [...TAMPER, "known-malware", "typosquat", "install-script-dangerous", "install-file-dangerous", "opaque-install-file", "bin-shadow", "invisible-code",
+const NEVER: readonly SignalId[] = [...TAMPER, "known-malware", "typosquat", "removed-package", "install-script-dangerous", "install-file-dangerous", "opaque-install-file", "bin-shadow", "invisible-code",
   "provenance-lost", "recent-release", "release-quarantine"];
 export const NEVER_BASELINE: readonly string[] = NEVER;
 
@@ -375,7 +380,8 @@ export function buildReport(i: ScoreInput): Report {
   if (ageDays < 30) add("new-package", Math.floor(ageDays));
 
   // Typosquat é um nome NOVO imitando um famoso: pacote antigo ou muito baixado é só um nome parecido (color, preact…).
-  const established = ageDays > 730 || (i.weeklyDownloads ?? 0) >= 50_000;
+  // No marcador do npm, a idade é a do pacote malicioso que estava ali: não prova que o nome é legítimo.
+  const established = (ageDays > 730 && !i.meta.placeholder) || (i.weeklyDownloads ?? 0) >= 50_000;
   const lookalike = established ? null : findLookalike(i.packument.name);
   if (lookalike) add("typosquat", lookalike);
 
@@ -395,7 +401,9 @@ export function buildReport(i: ScoreInput): Report {
     scriptExfil = EXFIL_ENDPOINT.test(body) && !(prevBody && EXFIL_ENDPOINT.test(prevBody));
   }
 
-  s.push(...publishSignals(i.packument, i.version, i.meta));
+  // O marcador é publicado pela conta do npm: "nunca tinha publicado" é verdade, mas só confunde.
+  if (i.meta.placeholder) add("removed-package");
+  else s.push(...publishSignals(i.packument, i.version, i.meta));
 
   if (i.meta.deprecated) add("deprecated");
   if (i.integrityOk === false) add("integrity-mismatch");
@@ -505,11 +513,31 @@ function formatAge(hours: number): string {
   return t(`${d} dias`, `${d} days`);
 }
 
+/** Dias no ar a partir dos quais uma versão de um pacote estabelecido conta como assentada (ver `settle`). */
+export const SETTLED_DAYS = 30;
+/**
+ * O que ferramentas legítimas também passam a fazer: vale metade numa versão assentada. O que quase só ataque faz
+ * (script de instalação novo, domínio novo, código escondido, senhas, carteiras…) continua valendo tudo.
+ */
+const SETTLES = new Set(["child_process", "network", "eval", "code-load", "sensitive-path", "env-exfil", "decode-spawn", "too-deep",
+  "new-child_process", "new-network", "new-sensitive-path"]);
+
+/**
+ * Dependência nova de um pacote estabelecido, numa versão no ar há mais de 30 dias. De 1.416 versões comprometidas do
+ * acervo da Datadog, 1.412 foram descobertas em até um dia e uma só passou de 14: um comportamento novo que milhares de
+ * projetos instalam há semanas é quase sempre uma função nova. Sem isso, um projeto Next.js recém-criado já começava
+ * com um ALTO (o napi-postinstall, que passou a ler o .npmrc para achar o registry). Reduz, e não apaga: vários sinais
+ * juntos, como os de um ataque, continuam dando ALTO. Parte sempre do peso cheio: aplicar duas vezes dá o mesmo.
+ */
+const settle = (signals: Signal[]): Signal[] =>
+  signals.map((s) => (SETTLES.has(s.id) ? { ...s, points: Math.floor(signalPoints(s.id)! / 2) } : s));
+
 /**
  * Idade da versão, calculada na hora (o relatório fica até 7 dias no cache: a idade guardada nele envelhece).
  * Quase toda versão maliciosa (chalk/debug, nx, Shai-Hulud) é descoberta e removida em horas ou poucos dias:
  * - até 72 h, `recent-release` (20 pontos) só soma com os outros sinais;
- * - com `minAgeDays` (a quarentena), uma versão mais nova que isso é ALTO sozinha (`release-quarantine`).
+ * - com `minAgeDays` (a quarentena), uma versão mais nova que isso é ALTO sozinha (`release-quarantine`);
+ * - numa dependência nova de pacote estabelecido, 30 dias no ar reduzem os pontos de comportamento (`settle`).
  */
 export function withReleaseAge(r: Report, o: { minAgeDays?: number; now?: number } = {}): Report {
   const base = r.signals.filter((s) => !AGE_SIGNALS.has(s.id));
@@ -519,6 +547,9 @@ export function withReleaseAge(r: Report, o: { minAgeDays?: number; now?: number
     const hours = Math.max(0, ((o.now ?? Date.now()) - at) / 3_600_000);
     if (o.minAgeDays && hours < o.minAgeDays * 24) extra.push(signal("release-quarantine", formatAge(hours), o.minAgeDays));
     else if (hours < RECENT_RELEASE_HOURS) extra.push(signal("recent-release", formatAge(hours)));
+    // Instalação que lê credenciais e usa rede é o próprio ataque: não conta com o benefício do tempo.
+    else if (r.establishedRef && !r.installSteals && hours >= SETTLED_DAYS * 24 && base.some((s) => SETTLES.has(s.id)))
+      return { ...withSignals(r, settle(base)), settledDays: Math.floor(hours / 24) };
   }
   if (!extra.length && base.length === r.signals.length) return r;
   return withSignals(r, [...base, ...extra]);
