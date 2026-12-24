@@ -39,7 +39,7 @@ O npm-guard olha para o que o pacote **faz**: baixa o código publicado, lê com
 
 ### No pull request
 
-Quando um PR altera o lockfile (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock` ou `bun.lock`), a Action analisa **só as dependências novas ou atualizadas** e comenta o resultado:
+Quando um PR altera o lockfile (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock` ou `bun.lock`), a Action analisa **só as dependências novas ou atualizadas** e comenta o resultado:
 
 > ### 🛡️ npm-guard
 >
@@ -79,8 +79,8 @@ ALTO   100  widget@1.0.1  [atualizado de 1.0.0]
 |---|---|
 | Bibliotecas legítimas comprometidas em ataques reais, comparadas com a versão anterior | **201 de 206** com alerta, 180 em ALTO |
 | Pacotes reais criados para atacar | **481 de 499** com alerta, 366 em ALTO |
-| Alarme falso: atualização de pacote legítimo na mesma major | **0 ALTO** e 3 MÉDIO em 481 |
-| Alarme falso: atualização de major de pacote legítimo | 13 ALTO e 15 MÉDIO em 452 |
+| Alarme falso: atualização de pacote legítimo na mesma major | **0 ALTO** e 2 MÉDIO em 481 |
+| Alarme falso: atualização de major de pacote legítimo | 13 ALTO e 14 MÉDIO em 452 |
 
 As amostras de ataque são do [acervo público da Datadog](https://github.com/DataDog/malicious-software-packages-dataset), lidas só como texto. Os legítimos são os 500 pacotes mais baixados do npm e mais 63 ferramentas. Como foi medido e o que os números **não** provam: [Limitações](#limitações-leia-antes-de-confiar).
 
@@ -96,7 +96,7 @@ As amostras de ataque são do [acervo público da Datadog](https://github.com/Da
 - 🪪 **Quem publicou**: alerta quando a versão sai **sem o selo de provenance** que as anteriores tinham (sinal típico de conta roubada, como no ataque ao axios em 2026) ou por uma conta que **nunca tinha publicado** o pacote.
 - ☠️ **Malware conhecido**: consulta a base de pacotes maliciosos da OpenSSF pelo [OSV](https://osv.dev) com **todas** as dependências do lockfile, não só as que o PR mudou. Uma versão descoberta como maliciosa depois de entrar no projeto alerta no próximo PR, e a allowlist não silencia.
 - ⏳ **Quarentena para versões recém-publicadas**: quase todo malware é removido do npm em horas ou poucos dias. Versões de até 72 horas somam pontos aos outros sinais, e com `min-age: 3` nenhuma versão com menos de 3 dias entra sem revisão.
-- 🔤 **Typosquatting**: compara cada nome novo com os **5 mil pacotes mais baixados** do npm (`lodahs`, `crossenv`, `@type/node`).
+- 🔤 **Typosquatting**: compara cada nome novo com os **5 mil pacotes mais baixados** do npm (`lodahs`, `crossenv`, `@type/node`). Também avisa quando o npm já removeu o pacote e deixou só um marcador no nome.
 - 🌎 **Saída em português ou inglês**, conforme o idioma do sistema (ou `--lang`).
 - 🚨 **SARIF**: os alertas podem ir para a aba Security do GitHub, apontando a linha no lockfile.
 - 🤖 **GitHub Action** que comenta no PR e pode reprovar o job.
@@ -133,7 +133,7 @@ Sem o `npm link`, rode direto: `node dist/cli.js check express`.
 
 ### Projeto inteiro
 
-Dentro da pasta de um projeto que tenha `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock` ou `bun.lock` (se houver mais de um, todos são analisados juntos; ou passe o caminho: `npm-guard scan pnpm-lock.yaml`):
+Dentro da pasta de um projeto que tenha `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock` ou `bun.lock` (se houver mais de um, todos são analisados juntos; ou passe o caminho de um arquivo ou de uma pasta: `npm-guard scan apps/web`):
 
 ```bash
 npm-guard scan
@@ -184,6 +184,20 @@ npm-guard check axios@1.7.0 -v      # -v mostra arquivo:linha de cada ocorrênci
 npm-guard check algum-pacote --diff # compara com a versão anterior
 ```
 
+O `check` olha só o pacote pedido, não as dependências que ele traz.
+
+### Antes de instalar uma dependência nova
+
+Um ataque pode estar numa dependência da dependência, como no axios em 2026. Para analisar tudo o que a instalação traria, sem instalar nem executar nada:
+
+```bash
+npm install algum-pacote --package-lock-only --ignore-scripts   # só atualiza o package.json e o lockfile
+npm-guard scan                                                  # analisa o pacote e tudo o que ele traz
+npm ci                                                          # se estiver tudo certo, instala
+```
+
+Desistiu? `git checkout package.json package-lock.json`. No pnpm, o primeiro comando é `pnpm add algum-pacote --lockfile-only`; no Bun, `bun add algum-pacote --lockfile-only`.
+
 ## GitHub Action
 
 Crie `.github/workflows/npm-guard.yml` no seu projeto:
@@ -210,7 +224,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: lucasschiavo95/npm-guard@v0.5.34
+      - uses: lucasschiavo95/npm-guard@v0.5.35
         with:
           fail-on: alto # ou "medio"; "none" só comenta
           lang: pt # relatório em português (padrão: inglês no GitHub)
@@ -259,7 +273,7 @@ No Renovate, `"minimumReleaseAge": "3 days"` no `renovate.json`. Assim o `min-ag
         lockfile: [apps/web/pnpm-lock.yaml, apps/api/yarn.lock]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: lucasschiavo95/npm-guard@v0.5.34
+      - uses: lucasschiavo95/npm-guard@v0.5.35
         with:
           lockfile: ${{ matrix.lockfile }}
           fail-on: alto
@@ -282,7 +296,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: lucasschiavo95/npm-guard@v0.5.34
+      - uses: lucasschiavo95/npm-guard@v0.5.35
         with:
           sarif: npm-guard.sarif
       - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
@@ -319,6 +333,7 @@ Cada sinal soma pontos, até o limite de 100. **BAIXO** vai até 24, **MÉDIO** 
 | Versão publicada há menos dias que a quarentena (`--min-age`) | 50 |
 | Versão saiu **sem o selo de provenance** que a anterior da mesma linha (ou, na primeira de uma major nova, a anterior) tinha | 30 |
 | Nome parecido com um pacote popular | 30 |
+| O npm removeu o pacote original, quase sempre por malware, e deixou um marcador vazio com o nome (`0.0.1-security`) | 25 |
 | Script de instalação (`preinstall`/`install`/`postinstall`) | 25 |
 | Referência a arquivos sensíveis (`.ssh`, `.npmrc`, `.aws`…) | 25 |
 | Persistência: cron, `schtasks`, LaunchAgents, systemd, chave Run do registro (`.bashrc`/`.zshrc` só contam quando surgem numa versão nova) | 25 |
@@ -378,7 +393,7 @@ npm test          # compila e roda os testes
 npm run coverage  # o mesmo, medindo a cobertura (Node 22.8+); o CI exige 90% das linhas
 ```
 
-Usa o test runner nativo do Node, **sem dependências extras**, e roda **offline**: um registry falso em memória serve os pacotes de teste. São mais de 500 testes, cobrindo:
+Usa o test runner nativo do Node, **sem dependências extras**, e roda **offline**: um registry falso em memória serve os pacotes de teste. São mais de 600 testes, cobrindo:
 
 - **Ataques reais**: 9 reproduções de 7 incidentes conhecidos (o Shai-Hulud em três variantes), passando pelo mesmo fluxo de um PR (lockfile antes e depois do ataque). Todos dão **ALTO**:
 
@@ -418,9 +433,9 @@ O npm-guard é uma **heurística**: pontuação alta pede revisão manual; pontu
 
 - **Falsos positivos no primeiro scan.** Sem versão anterior no lockfile, um pacote estabelecido é comparado com uma versão dele de pelo menos 14 dias antes (ver [Como funciona](#como-funciona)); os outros são analisados por inteiro, e ferramentas de build pouco baixadas ou recém-criadas aparecem como risco. Rode `npm-guard baseline` depois de revisar: a partir daí só o que **mudar** volta a alertar.
 - **Alarmes falsos medidos em pacotes legítimos.** Um workflow analisa 563 versões fixadas (os 500 pacotes mais baixados do npm e mais 63 ferramentas grandes, nativas ou de linha de comando) nos três cenários de um PR, e reprova se algum caso subir de nível (`scripts/benignos.mjs`, base em `bench/benignos.json`):
-  - **atualização dentro da major**, o PR típico do Dependabot: **nenhum ALTO** e 3 MÉDIO em 481;
-  - **atualização de major**: 13 ALTO (2,9%) e 15 MÉDIO em 452, quase sempre um script de instalação novo, ou rede e leitura de arquivos sensíveis que a versão nova passou a ter (pnpm 11 → 12, vite 7 → 8, @sentry/cli 3 → 4);
-  - **dependência nova**: 3 ALTO (0,5%) e 6 MÉDIO em 562. Antes da comparação com uma versão estabelecida eram 32 ALTO (5,7%), quase todos ferramentas de build, CLIs de deploy e SDKs de observabilidade (vite, next, prisma, wrangler, dd-trace). Os 3 que sobram são pacotes sem versão de referência (`@sentry/cli`, `@smithy/core`) ou pouco baixados (`@apminsight/native-stats`, com script de instalação que roda `npx`).
+  - **atualização dentro da major**, o PR típico do Dependabot: **nenhum ALTO** e 2 MÉDIO em 481;
+  - **atualização de major**: 13 ALTO (2,9%) e 14 MÉDIO em 452, quase sempre um script de instalação novo, ou rede e leitura de arquivos sensíveis que a versão nova passou a ter (pnpm 11 → 12, vite 7 → 8, @sentry/cli 3 → 4);
+  - **dependência nova**: 3 ALTO (0,5%) e 5 MÉDIO em 563. Antes da comparação com uma versão estabelecida eram 32 ALTO (5,7%), quase todos ferramentas de build, CLIs de deploy e SDKs de observabilidade (vite, next, prisma, wrangler, dd-trace). Os 3 que sobram são pacotes sem versão de referência (`@sentry/cli`, `@smithy/core`) ou pouco baixados (`@apminsight/native-stats`, com script de instalação que roda `npx`).
 - **Numa dependência nova de pacote estabelecido, o que ele já fazia não conta.** Só pontua o que mudou desde uma versão de pelo menos 14 dias antes. Um pacote popular malicioso desde sempre, ou um ataque que passe mais de 14 dias sem ser descoberto, não alertaria por esse caminho. Nas 219 bibliotecas comprometidas do acervo da Datadog, tratando **todas** como estabelecidas (o pior caso), as em ALTO foram de 207 para 212 e 3 deixaram de ter alerta, porque o alerta delas vinha só do uso de rede, que o pacote sempre teve, e não do código malicioso. Com a quarentena de 3 dias, 217 em ALTO antes e depois.
 - **O `baseline` aceita o que já está no lockfile.** Um pacote já comprometido hoje, sem sinal forte, seria aceito. Por isso ele deixa de fora os pacotes com sinal forte, as versões publicadas há menos de 72 horas e as que perderam o selo de provenance.
 - **Não distingue intenção.** Ele vê comportamentos. Uma versão comprometida de uma biblioteca legítima tem os mesmos sinais que a original; é o **diff** que ajuda.
