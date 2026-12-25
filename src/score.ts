@@ -87,7 +87,7 @@ const SIGNALS = {
   },
 
   // --- Análise estática ---
-  child_process: { points: 20, reason: () => t("Usa child_process (executa comandos no sistema)", "Uses child_process (runs system commands)") },
+  child_process: { points: 20, reason: () => t("Executa comandos no sistema (child_process ou equivalente)", "Runs system commands (child_process or equivalent)") },
   network: { points: 10, reason: () => t("Usa módulos de rede (http/net/dns…)", "Uses network modules (http/net/dns…)") },
   eval: {
     points: 15,
@@ -422,6 +422,7 @@ export function buildReport(i: ScoreInput): Report {
   const established = (ageDays > 730 && !i.meta.placeholder) || (i.weeklyDownloads ?? 0) >= 50_000;
   const lookalike = established ? null : findLookalike(i.packument.name);
   if (lookalike) add("typosquat", lookalike);
+  const resembles = !lookalike && i.weeklyDownloads !== null && i.weeklyDownloads < 50_000 ? findLookalike(i.packument.name) : null;
 
   if (i.weeklyDownloads !== null && i.weeklyDownloads < 500) add("low-downloads", i.weeklyDownloads);
   if (!i.meta.repository) add("no-repo");
@@ -541,6 +542,7 @@ export function buildReport(i: ScoreInput): Report {
     findings: i.findings,
     filesScanned: i.filesScanned,
     metadataOnly: i.metadataOnly || undefined,
+    resembles: resembles ?? undefined,
     publishedAt: i.packument.time?.[i.version],
   };
 }

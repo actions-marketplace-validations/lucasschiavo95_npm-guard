@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.5.41
+
+Revisão com o Node atual: o 26, que virou LTS em outubro de 2026, e o 27 alfa.
+
+- **Comandos executados sem o `child_process`:** `process.execve` (Node 22+), `node:ffi` (ligado por padrão no Node 26), `Bun.spawn`, `` Bun.$ ``, `Deno.Command`, `bun:ffi` e `koffi` passavam sem sinal. Agora contam como `child_process`, também na comparação entre versões e nos scripts de instalação.
+- **Texto executado pelo `node:inspector`** (`Runtime.evaluate`) conta como `eval`.
+- **Rede:** `net/promises` (Node 27) e `new globalThis.WebSocket(…)`.
+- **`import source` e `import defer`** são lidos por inteiro. Antes, uma linha dessas fazia o arquivo ser analisado só como texto.
+- O CI e o teste do pacote publicado incluem o Node 26. A Action usa o Node 24 por padrão (antes, o 22, que sai de suporte em abril de 2027).
+
+Medido em cerca de 2.400 pacotes populares, no caso mais rigoroso (sem comparar com a versão anterior): 13 tiveram a análise mudada, todos por usarem mesmo esses recursos, e 3 mudaram de nível. Com a comparação que o `scan` faz, nenhum desses 3 mudou de nível.
+
+## 0.5.40
+
+Melhorias para quem está chegando, achadas usando o pacote publicado como um usuário novo.
+
+- **`npm-guard install` sem pacote:** analisa todas as dependências do projeto e só então instala, no lugar do `npm install`. Serve para um projeto recém-clonado. Mostra também os scripts que o próprio projeto roda na instalação.
+- **Nome digitado errado:** `npm-guard install expresss` pergunta antes de instalar um pacote pouco baixado com o nome quase igual ao de um popular, mesmo antigo, e o `check` avisa. No `scan` nada muda.
+- O `install` e o `baseline` mostram o progresso da análise, como o `scan`.
+- Erros de uso e títulos da ajuda em português, e um comando quase certo é sugerido (`instal` → `install`). Erro de uso agora sai com código 2, para não se confundir com o 1, que é "há risco".
+- O exemplo do README com o `vitest@4` falhava no npm 10 e anteriores, por um defeito do próprio npm. O exemplo mudou, e o `install` explica quando isso acontece.
+
 ## 0.5.39
 
 Achados testando com os gerenciadores de pacotes mais novos e com malware recente. Atualização recomendada.

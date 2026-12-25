@@ -29,7 +29,7 @@ jobs:
       matrix:
         # macOS Intel: os runners arm64 (macos-latest) ficam sem capacidade e o job é cancelado sem rodar.
         os: [ubuntu-latest, windows-latest, macos-15-intel]
-        node: [18, 20, 22, 24]
+        node: [18, 20, 22, 24, 26]
     defaults:
       run:
         shell: bash
@@ -129,6 +129,9 @@ jobs:
           cp package.json antes.json && cp package-lock.json antes-lock.json
           if npx -y "$PKG" install ms --min-age 99999; then echo "não bloqueou"; exit 1; fi
           cmp package.json antes.json && cmp package-lock.json antes-lock.json && test ! -e node_modules/ms
+          rm -rf node_modules
+          npx -y "$PKG" install
+          test -e node_modules/is-odd && cmp package-lock.json antes-lock.json
 
       - name: instalação global (bash)
         run: |
